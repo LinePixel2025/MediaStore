@@ -547,14 +547,22 @@
 
   function renderPreview(a) {
     const ext = (a.ext || '').toLowerCase();
+    zoomCtl = null;
 
     if (a.kind === 'photo') {
-      el.preview.innerHTML = `<img src="/api/preview/${a.id}?v=1" alt="">`;
-      const img = el.preview.querySelector('img');
+      el.preview.innerHTML = `<div class="zoom-stage"><img class="zoom-img" src="/api/preview/${a.id}?v=1" alt="${esc(a.name)}"></div>
+        <div class="zoom-bar">
+          <button class="zoom-btn" data-zoom="out" title="缩小（-）">−</button>
+          <button class="zoom-btn readout" data-zoom="reset" title="回到适应窗口（0）">100%</button>
+          <button class="zoom-btn" data-zoom="in" title="放大（+）">+</button>
+          <button class="zoom-btn hint" data-zoom="actual" title="按原图像素显示">1:1</button>
+        </div>`;
+      const img = el.preview.querySelector('.zoom-img');
       if (img) {
         img.addEventListener('error', () => {
           if (state.current && state.current.id === a.id) renderDocPlaceholder(a);
         });
+        bindZoom(img, el.preview.querySelector('.zoom-bar'));
       }
       return;
     }
@@ -593,11 +601,118 @@
   }
 
   function renderDocPlaceholder(a) {
+    zoomCtl = null;
     el.preview.innerHTML = `<div class="doc-box">
       ${icon('doc')}
       <span class="doc-ext">${esc((a.ext || 'FILE').toUpperCase())}</span>
       <a href="${esc(a.url)}" download="${esc(a.name)}">下载 / 打开文件</a>
     </div>`;
+  }
+
+  /* ---------------- 照片缩放 ---------------- */
+
+  const ZOOM_MIN = 1;
+  let zoomCtl = null;
+
+  function bindZoom(img, bar) {
+    const stage = img.parentElement;
+    const readout = bar ? bar.querySelector('[data-zoom="reset"]') : null;
+    const view = { scale: ZOOM_MIN, x: 0, y: 0 };
+    let drag = null;
+
+    const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+    // 上限按原图与适应窗口的比例算，保证 1:1 可达；小图至少能放大到 4 倍
+    const pixelRatio = () => (img.naturalWidth || 0) / Math.max(1, img.offsetWidth) || 1;
+    const ceiling = () => clamp(pixelRatio(), 4, 16);
+
+    function apply() {
+      img.style.transform = `translate3d(${view.x}px, ${view.y}px, 0) scale(${view.scale})`;
+      const zoomed = view.scale > 1.001;
+      img.classList.toggle('is-zoomed', zoomed);
+      stage.classList.toggle('is-zoomed', zoomed);
+      if (readout) readout.textContent = Math.round(view.scale * 100) + '%';
+    }
+
+    function clampOffset() {
+      const maxX = Math.max(0, (img.offsetWidth * view.scale - stage.clientWidth) / 2);
+      const maxY = Math.max(0, (img.offsetHeight * view.scale - stage.clientHeight) / 2);
+      view.x = clamp(view.x, -maxX, maxX);
+      view.y = clamp(view.y, -maxY, maxY);
+    }
+
+    // 以相对舞台中心的屏幕坐标为锚点缩放，缩放时该点下的画面不动
+    function setScale(next, ax, ay) {
+      const scale = clamp(next, ZOOM_MIN, ceiling());
+      const k = scale / view.scale;
+      view.x = ax - (ax - view.x) * k;
+      view.y = ay - (ay - view.y) * k;
+      view.scale = scale;
+      if (scale <= ZOOM_MIN) {
+        view.x = 0;
+        view.y = 0;
+      }
+      clampOffset();
+      apply();
+    }
+
+    function anchorOf(e) {
+      const rect = stage.getBoundingClientRect();
+      return { x: e.clientX - (rect.left + rect.width / 2), y: e.clientY - (rect.top + rect.height / 2) };
+    }
+
+    stage.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const p = anchorOf(e);
+      setScale(view.scale * Math.exp(-e.deltaY * 0.0016), p.x, p.y);
+    }, { passive: false });
+
+    stage.addEventListener('dblclick', (e) => {
+      if (view.scale > ZOOM_MIN) setScale(ZOOM_MIN, 0, 0);
+      else {
+        const p = anchorOf(e);
+        setScale(2.5, p.x, p.y);
+      }
+    });
+
+    stage.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 || view.scale <= ZOOM_MIN) return;
+      drag = { x: e.clientX, y: e.clientY, ox: view.x, oy: view.y };
+      stage.classList.add('is-dragging');
+      stage.setPointerCapture(e.pointerId);
+    });
+    stage.addEventListener('pointermove', (e) => {
+      if (!drag) return;
+      view.x = drag.ox + (e.clientX - drag.x);
+      view.y = drag.oy + (e.clientY - drag.y);
+      clampOffset();
+      apply();
+    });
+    const endDrag = () => {
+      if (!drag) return;
+      drag = null;
+      stage.classList.remove('is-dragging');
+    };
+    stage.addEventListener('pointerup', endDrag);
+    stage.addEventListener('pointercancel', endDrag);
+    img.addEventListener('load', apply);
+
+    if (bar) {
+      bar.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-zoom]');
+        if (!btn) return;
+        const act = btn.dataset.zoom;
+        if (act === 'in') setScale(view.scale * 1.5, 0, 0);
+        else if (act === 'out') setScale(view.scale / 1.5, 0, 0);
+        else if (act === 'reset') setScale(ZOOM_MIN, 0, 0);
+        else if (act === 'actual') setScale(Math.max(ZOOM_MIN, pixelRatio()), 0, 0);
+      });
+    }
+
+    apply();
+    zoomCtl = {
+      step: (dir) => setScale(view.scale * (dir > 0 ? 1.5 : 1 / 1.5), 0, 0),
+      reset: () => setScale(ZOOM_MIN, 0, 0),
+    };
   }
 
   function renderMeta(a) {
@@ -1467,6 +1582,20 @@
         if (tag !== 'input' && tag !== 'textarea' && tag !== 'select') {
           e.preventDefault();
           el.search.focus();
+        }
+      }
+      if (!el.modal.hidden && zoomCtl && !e.ctrlKey && !e.metaKey) {
+        const typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes((e.target.tagName || '').toUpperCase());
+        if (typing) return;
+        if (e.key === '+' || e.key === '=') {
+          e.preventDefault();
+          zoomCtl.step(1);
+        } else if (e.key === '-' || e.key === '_') {
+          e.preventDefault();
+          zoomCtl.step(-1);
+        } else if (e.key === '0') {
+          e.preventDefault();
+          zoomCtl.reset();
         }
       }
     });

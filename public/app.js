@@ -343,7 +343,9 @@
         return `<div class="thumb-fallback">${icon('photo')}</div>
           <img class="thumb-img" loading="lazy" decoding="async" src="/api/thumb/${a.id}?v=1" alt="">`;
       case 'video':
-        return `<div class="thumb-fallback is-video">${icon('video')}</div><span class="play-badge"></span>`;
+        return `<div class="thumb-fallback is-video">${icon('video')}</div>
+          <img class="thumb-img" loading="lazy" decoding="async" data-poster="${a.id}" src="/api/poster/${a.id}" alt="">
+          <span class="play-badge"></span>`;
       case 'audio':
         return `<div class="audio-art">${icon('audio')}</div>`;
       case 'doc':
@@ -432,6 +434,97 @@
     }
   }
 
+  /* ---------------- 视频首帧 ---------------- */
+
+  // 服务端不做视频解码：卡片上的首帧图缺失时，让浏览器把视频读到 0.1s 处画到 canvas 再回传缓存
+  const POSTER_LONGEST_EDGE = 640;
+  const POSTER_CONCURRENCY = 3;
+  const posterTried = new Set();
+  const posterQueue = [];
+  let posterBusy = 0;
+
+  function posterURL(asset) {
+    return `/api/poster/${asset.id}?v=${asset.hash}`;
+  }
+
+  function requestPoster(id) {
+    const asset = state.items.find((i) => i.id === id);
+    if (!asset || posterTried.has(id)) return;
+    posterTried.add(id);
+    posterQueue.push(asset);
+    pumpPosters();
+  }
+
+  function pumpPosters() {
+    while (posterBusy < POSTER_CONCURRENCY && posterQueue.length) {
+      const asset = posterQueue.shift();
+      posterBusy++;
+      capturePoster(asset)
+        .then((blob) => (blob ? uploadPoster(asset, blob) : null))
+        .catch(() => {})
+        .finally(() => {
+          posterBusy--;
+          pumpPosters();
+        });
+    }
+  }
+
+  function capturePoster(asset) {
+    return new Promise((resolve) => {
+      const video = document.createElement('video');
+      let settled = false;
+      let timer = null;
+
+      const finish = (blob) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        video.removeAttribute('src');
+        video.load();
+        resolve(blob || null);
+      };
+
+      const grab = () => {
+        const vw = video.videoWidth;
+        const vh = video.videoHeight;
+        if (!vw || !vh) return finish(null);
+        const k = Math.min(1, POSTER_LONGEST_EDGE / Math.max(vw, vh));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(vw * k));
+        canvas.height = Math.max(1, Math.round(vh * k));
+        canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+        if (!canvas.toBlob) return finish(null);
+        canvas.toBlob((blob) => finish(blob), 'image/jpeg', 0.72);
+      };
+
+      timer = setTimeout(() => finish(null), 20000);
+      video.muted = true;
+      video.playsInline = true;
+      video.preload = 'metadata';
+      video.addEventListener('loadeddata', () => {
+        if (video.currentTime >= 0.05) grab();
+        else video.currentTime = 0.05;
+      });
+      video.addEventListener('seeked', grab);
+      video.addEventListener('error', () => finish(null));
+      video.src = asset.url + '#t=0.1';
+    });
+  }
+
+  async function uploadPoster(asset, blob) {
+    const res = await fetch(`/api/poster/${asset.id}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'image/jpeg' },
+      body: blob,
+    });
+    if (!res.ok) return;
+    const url = posterURL(asset);
+    const img = el.grid.querySelector(`.thumb-img[data-poster="${asset.id}"]`);
+    if (img) img.src = url;
+    const player = state.current && state.current.id === asset.id ? el.preview.querySelector('video') : null;
+    if (player) player.poster = url;
+  }
+
   /* ---------------- modal ---------------- */
 
   function openModal(asset) {
@@ -466,7 +559,7 @@
       return;
     }
     if (a.kind === 'video') {
-      el.preview.innerHTML = `<video src="${esc(a.url)}" controls playsinline preload="metadata"></video>`;
+      el.preview.innerHTML = `<video src="${esc(a.url)}" poster="${esc(posterURL(a))}" controls playsinline preload="metadata"></video>`;
       return;
     }
     if (a.kind === 'audio') {
@@ -1254,7 +1347,10 @@
     }, true);
     el.grid.addEventListener('error', (e) => {
       const img = e.target;
-      if (img && img.classList && img.classList.contains('thumb-img')) img.remove();
+      if (!img || !img.classList || !img.classList.contains('thumb-img')) return;
+      // 视频还没有首帧缓存：现截一张再刷新这张卡片
+      if (img.dataset.poster) return requestPoster(Number(img.dataset.poster));
+      img.remove();
     }, true);
 
     el.btnUpload.addEventListener('click', () => el.fileInput.click());

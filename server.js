@@ -625,6 +625,29 @@ app.get('/api/thumb/:id', async (req, res) => {
   }
 });
 
+// 视频首帧：服务端没有解码能力，由浏览器解码后把帧位图回传缓存
+app.get('/api/poster/:id', (req, res) => {
+  const asset = db.getById(req.params.id);
+  if (!asset || asset.kind !== 'video') return res.status(404).end();
+  const file = thumbs.posterFile(THUMB_DIR, asset.hash);
+  if (!fs.existsSync(file)) return res.status(404).end();
+  res.set('Cache-Control', 'public, max-age=31536000, immutable');
+  res.sendFile(file);
+});
+
+app.post('/api/poster/:id', express.raw({ type: 'image/jpeg', limit: '4mb' }), async (req, res) => {
+  try {
+    const asset = db.getById(req.params.id);
+    if (!asset || asset.kind !== 'video') return res.status(404).json({ error: '素材不存在' });
+    await thumbs.savePoster(THUMB_DIR, asset.hash, req.body);
+    db.markThumb(asset.hash, 'ok');
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('[poster]', err.message);
+    res.status(400).json({ error: err.message || '首帧保存失败' });
+  }
+});
+
 app.get('/api/preview/:id', async (req, res) => {
   const asset = db.getById(req.params.id);
   if (!asset) return res.status(404).end();

@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#f2f2f7">
+<title>MediaStore · 本地媒体仓库</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%234da3ff'/%3E%3Cstop offset='1' stop-color='%230071e3'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='15' fill='url(%23g)'/%3E%3Cpath d='M12 42 24 24l9 12 6-7 13 13v6a4 4 0 0 1-4 4H16a4 4 0 0 1-4-4Z' fill='%23fff' opacity='.96'/%3E%3Ccircle cx='20' cy='18' r='4' fill='%23ffd60a'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="logo">◈</div>
+      <div>
+        <div class="brand-name">MediaStore</div>
+        <div class="brand-sub">本地媒体仓库</div>
+      </div>
+    </div>
+    <div class="repo-path" id="repoPath" title="">加载中…</div>
+    <nav class="nav" id="navKinds"></nav>
+    <div class="side-block" id="sideYears"></div>
+    <div class="side-block" id="sideTags"></div>
+    <div class="side-foot">
+      <div class="inbox-panel" id="inboxPanel">
+        <div class="index-head">
+          <span class="index-title">待分类区</span>
+          <button class="mini-btn" id="btnClassify" disabled>一键分类</button>
+        </div>
+        <div class="inbox-meta" id="inboxMeta">检查中…</div>
+        <button class="inbox-path" id="btnInboxOpen" title="在资源管理器中打开待分类区">
+          <span class="ic" id="inboxPathIcon"></span><span class="pt" id="inboxPathText"></span>
+        </button>
+        <div class="index-bar" id="inboxBar" hidden><div class="index-fill" id="inboxFill"></div></div>
+        <div class="inbox-actions">
+          <button class="mini-btn quiet" id="btnInboxFiles">文件列表</button>
+          <button class="mini-btn quiet" id="btnInboxMove">更改位置</button>
+        </div>
+        <ul class="inbox-files" id="inboxFiles" hidden></ul>
+      </div>
+      <div class="index-panel">
+        <div class="index-head">
+          <span class="index-title">本地索引</span>
+          <button class="mini-btn" id="btnIndex">建立索引</button>
+        </div>
+        <div class="index-text" id="indexText">检查中…</div>
+        <div class="index-bar"><div class="index-fill" id="indexFill"></div></div>
+      </div>
+      <button class="ghost-btn" id="btnRepo" title="选择资料库在磁盘上的位置">资料库位置</button>
+      <button class="ghost-btn" id="btnSync" title="扫描仓库目录：索引手工拷贝进来的文件，移除已删除文件的记录">同步磁盘</button>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div class="searchbox">
+        <span class="ic" id="searchIcon"></span>
+        <input id="searchInput" type="search" placeholder="搜索文件名、标签、相机…（按 / 聚焦）" autocomplete="off">
+      </div>
+      <select id="sortSelect" title="排序方式">
+        <option value="taken_desc">拍摄时间 ↓</option>
+        <option value="taken_asc">拍摄时间 ↑</option>
+        <option value="uploaded">最近上传</option>
+        <option value="name">名称 A-Z</option>
+        <option value="size">文件大小 ↓</option>
+      </select>
+      <button class="primary-btn" id="btnUpload"></button>
+      <input type="file" id="fileInput" multiple hidden>
+    </header>
+
+    <div class="content">
+      <div class="page-head">
+        <div>
+          <h1 id="pageTitle">全部素材</h1>
+          <div class="page-sub" id="pageSub"></div>
+        </div>
+      </div>
+      <div class="grid" id="grid"></div>
+      <div class="empty" id="empty" hidden>
+        <div class="empty-art"></div>
+        <h2 id="emptyTitle">这里还没有素材</h2>
+        <p id="emptyText">拖拽文件到页面任意位置，或点击右上角「上传素材」，开始建立你的媒体仓库。</p>
+      </div>
+      <div class="pagination" id="pagination" hidden></div>
+    </div>
+  </main>
+</div>
+
+<div class="drop-overlay" id="dropOverlay">
+  <div class="drop-inner">松开鼠标，上传到媒体仓库</div>
+</div>
+
+<aside class="uploader" id="uploader" hidden>
+  <div class="uploader-head">
+    <span>上传队列</span>
+    <button class="icon-btn" id="uploaderClose" title="收起">✕</button>
+  </div>
+  <div class="uploader-list" id="uploaderList"></div>
+  <div class="uploader-foot" id="uploaderFoot"></div>
+</aside>
+
+<div class="modal-backdrop" id="modalBackdrop" hidden>
+  <div class="modal" role="dialog" aria-modal="true">
+    <header class="modal-head">
+      <div class="modal-title" id="modalTitle"></div>
+      <div class="modal-tools">
+        <button class="icon-btn" id="btnFav" title="收藏"></button>
+        <button class="icon-btn" id="btnReveal" title="在文件夹中显示"></button>
+        <button class="icon-btn" id="btnDownload" title="下载原文件"></button>
+        <button class="icon-btn danger" id="btnDelete" title="删除"></button>
+        <button class="icon-btn" id="btnClose" title="关闭">✕</button>
+      </div>
+    </header>
+    <div class="modal-body">
+      <div class="preview" id="preview"></div>
+      <div class="info">
+        <table class="meta-table" id="metaTable"></table>
+        <div class="tag-editor">
+          <div class="tag-title">标签</div>
+          <div class="tag-chips" id="tagChips"></div>
+          <input id="tagInput" placeholder="输入标签后回车，例如：婚礼">
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="repoModal" hidden>
+  <div class="modal sheet">
+    <header class="modal-head">
+      <div class="modal-title" id="locationTitle">资料库位置</div>
+      <div class="modal-tools">
+        <button class="icon-btn" id="btnRepoClose" title="关闭">✕</button>
+      </div>
+    </header>
+    <div class="repo-body">
+      <p class="repo-hint" id="locationHint">素材会按「类型 / 年 / 月」存放到这个文件夹。切换位置后，新上传的素材会保存到新地址。</p>
+      <div class="repo-field">
+        <input id="repoPathInput" placeholder="例如 D:\MediaLibrary" spellcheck="false">
+        <button class="ghost-btn" id="btnPickFolder">浏览…</button>
+      </div>
+      <div class="folder-browser" id="folderBrowser" hidden>
+        <div class="fb-head">
+          <button class="ghost-btn fb-up" id="fbUp" title="上一级">↑</button>
+          <span class="fb-path" id="fbPath">我的电脑</span>
+        </div>
+        <div class="fb-drives" id="fbDrives"></div>
+        <div class="fb-list" id="fbList"></div>
+        <div class="fb-foot">
+          <button class="ghost-btn" id="fbNew">新建文件夹</button>
+          <button class="primary-btn" id="fbChoose">选择此文件夹</button>
+        </div>
+      </div>
+      <label class="repo-migrate" id="repoMigrateRow">
+        <input type="checkbox" id="repoMigrate" checked>
+        <span id="repoMigrateText">把现有素材一起迁移到新位置</span>
+      </label>
+      <div class="repo-error" id="repoError" hidden></div>
+      <div class="repo-actions">
+        <button class="ghost-btn" id="btnRepoCancel">取消</button>
+        <button class="primary-btn" id="btnRepoApply">应用</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="toasts" id="toasts"></div>
+<script src="/app.js"></script>
+</body>
+</html>

@@ -4,171 +4,269 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<meta name="theme-color" content="#f5f5f7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#f2f2f7" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#1c1c1e" media="(prefers-color-scheme: dark)">
-<title>MediaStore · 本地媒体仓库</title>
+<title>MediaStore</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%234da3ff'/%3E%3Cstop offset='1' stop-color='%230071e3'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='15' fill='url(%23g)'/%3E%3Cpath d='M12 42 24 24l9 12 6-7 13 13v6a4 4 0 0 1-4 4H16a4 4 0 0 1-4-4Z' fill='%23fff' opacity='.96'/%3E%3Ccircle cx='20' cy='18' r='4' fill='%23ffd60a'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
-<div class="app">
-  <aside class="sidebar">
-    <div class="brand">
-      <div class="logo">◈</div>
-      <div>
-        <div class="brand-name">MediaStore</div>
-        <div class="brand-sub">本地媒体仓库</div>
-      </div>
+<div class="app" id="app">
+  <header class="titlebar" id="titlebar">
+    <div class="tb-left">
+      <button class="tb-btn" id="btnSidebar" title="显示/隐藏边栏"></button>
+      <div class="tb-brand">MediaStore</div>
     </div>
-    <div class="repo-path" id="repoPath" title="">加载中…</div>
-    <div class="side-title">图库</div>
-    <nav class="nav" id="navKinds"></nav>
-    <div class="side-block" id="sideYears"></div>
-    <div class="side-block" id="sideTags"></div>
-    <div class="side-foot">
-      <div class="inbox-panel" id="inboxPanel">
-        <div class="index-head">
-          <span class="index-title">待分类区</span>
-          <button class="mini-btn" id="btnClassify" disabled>一键分类</button>
+    <div class="tb-right">
+      <label class="searchbox" id="searchBox">
+        <span class="search-icon" id="searchIcon"></span>
+        <input id="searchInput" type="search" placeholder="搜索" autocomplete="off" spellcheck="false">
+      </label>
+      <button class="tb-btn" id="btnUpload" title="导入素材"></button>
+      <button class="tb-btn" id="btnMore" title="更多"></button>
+    </div>
+  </header>
+
+  <div class="body">
+    <aside class="sidebar" id="sidebar">
+      <div class="side-scroll">
+        <div class="side-section">
+          <div class="side-title">图库</div>
+          <nav class="side-nav" id="navLibrary"></nav>
         </div>
-        <div class="inbox-meta" id="inboxMeta">检查中…</div>
-        <button class="inbox-path" id="btnInboxOpen" title="在资源管理器中打开待分类区">
-          <span class="ic" id="inboxPathIcon"></span><span class="pt" id="inboxPathText"></span>
+        <div class="side-section">
+          <div class="side-title">媒体类型</div>
+          <nav class="side-nav" id="navKinds"></nav>
+        </div>
+        <div class="side-section" id="yearsSection">
+          <div class="side-title">年份</div>
+          <div class="side-nav" id="sideYears"></div>
+        </div>
+        <div class="side-section" id="tagsSection">
+          <div class="side-title">标签</div>
+          <div class="side-nav" id="sideTags"></div>
+        </div>
+      </div>
+      <div class="side-foot">
+        <button class="inbox-row" id="btnInboxRow">
+          <span class="inbox-ic" id="inboxIcon"></span>
+          <span class="inbox-label">待分类区</span>
+          <span class="inbox-badge" id="inboxBadge" hidden>0</span>
         </button>
-        <div class="index-bar" id="inboxBar" hidden><div class="index-fill" id="inboxFill"></div></div>
-        <div class="inbox-actions">
-          <button class="mini-btn quiet" id="btnInboxFiles">文件列表</button>
-          <button class="mini-btn quiet" id="btnInboxMove">更改位置</button>
-        </div>
-        <ul class="inbox-files" id="inboxFiles" hidden></ul>
+        <div class="storage-line" id="storageLine"></div>
+        <button class="settings-row" id="btnSettings">
+          <span class="settings-ic" id="settingsIcon"></span>
+          <span>设置</span>
+        </button>
       </div>
-      <div class="index-panel">
-        <div class="index-head">
-          <span class="index-title">本地索引</span>
-          <button class="mini-btn" id="btnIndex">建立索引</button>
-        </div>
-        <div class="index-text" id="indexText">检查中…</div>
-        <div class="index-bar"><div class="index-fill" id="indexFill"></div></div>
+    </aside>
+    <div class="sidebar-scrim" id="sidebarScrim" hidden></div>
+
+    <main class="main" id="main">
+      <div class="library-head">
+        <div class="library-title" id="pageTitle">所有照片</div>
+        <div class="library-sub" id="pageSub"></div>
       </div>
-      <button class="ghost-btn" id="btnRepo" title="选择资料库在磁盘上的位置">资料库位置</button>
-      <button class="ghost-btn" id="btnSync" title="扫描仓库目录：索引手工拷贝进来的文件，移除已删除文件的记录">同步磁盘</button>
+      <div class="scroll" id="scroll">
+        <div class="banner" id="mediaBanner" hidden></div>
+        <div class="grid" id="grid"></div>
+        <div class="empty" id="empty" hidden>
+          <div class="empty-icon" id="emptyIcon"></div>
+          <div class="empty-title" id="emptyTitle">没有照片</div>
+          <div class="empty-text" id="emptyText"></div>
+          <button class="btn primary" id="emptyUpload">导入素材</button>
+        </div>
+        <div class="load-more" id="loadMore" hidden>
+          <button class="btn" id="btnLoadMore">加载更多</button>
+        </div>
+        <div class="scroll-sentinel" id="sentinel"></div>
+      </div>
+    </main>
+  </div>
+</div>
+
+<!-- 全屏查看器 -->
+<div class="viewer" id="viewer" hidden>
+  <div class="viewer-top" id="viewerTop">
+    <button class="v-btn" id="vBack" title="返回"></button>
+    <div class="v-heading">
+      <div class="v-title" id="vTitle"></div>
+      <div class="v-sub" id="vSub"></div>
+    </div>
+    <div class="v-tools">
+      <button class="v-btn" id="vFav" title="收藏"></button>
+      <button class="v-btn" id="vInfo" title="信息"></button>
+      <button class="v-btn" id="vMore" title="更多"></button>
+    </div>
+  </div>
+  <div class="viewer-stage" id="vStage"></div>
+  <button class="viewer-nav prev" id="vPrev" title="上一张"></button>
+  <button class="viewer-nav next" id="vNext" title="下一张"></button>
+  <div class="zoom-pill" id="zoomPill" hidden>
+    <button data-zoom="out" title="缩小">−</button>
+    <button data-zoom="reset" id="zoomReadout" title="适应窗口">100%</button>
+    <button data-zoom="in" title="放大">+</button>
+  </div>
+  <aside class="viewer-info" id="vInfoPanel">
+    <header class="vi-head">
+      <span>信息</span>
+      <button class="v-btn" id="vInfoClose" title="关闭">✕</button>
+    </header>
+    <div class="vi-body">
+      <table class="meta" id="vMeta"></table>
+      <div class="vi-section-title">标签</div>
+      <div class="tag-chips" id="vTags"></div>
+      <input class="tag-input" id="vTagInput" placeholder="输入标签后回车" spellcheck="false">
+      <div class="vi-section-title">存放位置</div>
+      <div class="vi-path" id="vPath"></div>
     </div>
   </aside>
-
-  <main class="main">
-    <header class="topbar">
-      <div class="searchbox">
-        <span class="ic" id="searchIcon"></span>
-        <input id="searchInput" type="search" placeholder="搜索文件名、标签、相机…（按 / 聚焦）" autocomplete="off">
-      </div>
-      <select id="sortSelect" title="排序方式">
-        <option value="taken_desc">拍摄时间 ↓</option>
-        <option value="taken_asc">拍摄时间 ↑</option>
-        <option value="uploaded">最近上传</option>
-        <option value="name">名称 A-Z</option>
-        <option value="size">文件大小 ↓</option>
-      </select>
-      <button class="primary-btn" id="btnUpload"></button>
-      <input type="file" id="fileInput" multiple hidden>
-    </header>
-
-    <div class="content">
-      <div class="page-head">
-        <div>
-          <h1 id="pageTitle">全部素材</h1>
-          <div class="page-sub" id="pageSub"></div>
-        </div>
-      </div>
-      <div class="grid" id="grid"></div>
-      <div class="empty" id="empty" hidden>
-        <div class="empty-art"></div>
-        <h2 id="emptyTitle">这里还没有素材</h2>
-        <p id="emptyText">拖拽文件到页面任意位置，或点击右上角「上传素材」，开始建立你的媒体仓库。</p>
-      </div>
-      <div class="pagination" id="pagination" hidden></div>
-    </div>
-  </main>
-</div>
-
-<div class="drop-overlay" id="dropOverlay">
-  <div class="drop-inner">松开鼠标，上传到媒体仓库</div>
-</div>
-
-<aside class="uploader" id="uploader" hidden>
-  <div class="uploader-head">
-    <span>上传队列</span>
-    <button class="icon-btn" id="uploaderClose" title="收起">✕</button>
+  <div class="viewer-bottom" id="viewerBottom">
+    <div class="filmstrip" id="filmstrip"></div>
   </div>
-  <div class="uploader-list" id="uploaderList"></div>
-  <div class="uploader-foot" id="uploaderFoot"></div>
-</aside>
-
-<div class="modal-backdrop" id="modalBackdrop" hidden>
-  <div class="modal" role="dialog" aria-modal="true">
-    <header class="modal-head">
-      <div class="modal-title" id="modalTitle"></div>
-      <div class="modal-tools">
-        <button class="icon-btn" id="btnFav" title="收藏"></button>
-        <button class="icon-btn" id="btnReveal" title="在文件夹中显示"></button>
-        <button class="icon-btn" id="btnDownload" title="下载原文件"></button>
-        <button class="icon-btn danger" id="btnDelete" title="删除"></button>
-        <button class="icon-btn" id="btnClose" title="关闭">✕</button>
-      </div>
-    </header>
-    <div class="modal-body">
-      <div class="preview" id="preview"></div>
-      <div class="info">
-        <table class="meta-table" id="metaTable"></table>
-        <div class="tag-editor">
-          <div class="tag-title">标签</div>
-          <div class="tag-chips" id="tagChips"></div>
-          <input id="tagInput" placeholder="输入标签后回车，例如：婚礼">
-        </div>
-      </div>
-    </div>
-  </div>
+  <div class="viewer-hint" id="viewerHint">滚轮缩放 · 双击放大 · ← → 切换 · I 信息</div>
 </div>
 
-<div class="modal-backdrop" id="repoModal" hidden>
-  <div class="modal sheet">
-    <header class="modal-head">
-      <div class="modal-title" id="locationTitle">资料库位置</div>
-      <div class="modal-tools">
-        <button class="icon-btn" id="btnRepoClose" title="关闭">✕</button>
-      </div>
+<div class="popover menu dark" id="viewerMenu" hidden>
+  <button class="menu-item" data-act="download"><span>下载原文件</span></button>
+  <button class="menu-item" data-act="reveal"><span>在文件夹中显示</span></button>
+  <div class="menu-sep"></div>
+  <button class="menu-item danger" data-act="delete"><span>删除</span></button>
+</div>
+
+<!-- 标题栏更多菜单 -->
+<div class="popover menu" id="moreMenu" hidden>
+  <div class="menu-label">排序</div>
+  <button class="menu-item" data-sort="taken_desc"><span>拍摄时间 ↓</span><span class="check"></span></button>
+  <button class="menu-item" data-sort="taken_asc"><span>拍摄时间 ↑</span><span class="check"></span></button>
+  <button class="menu-item" data-sort="uploaded"><span>最近上传</span><span class="check"></span></button>
+  <button class="menu-item" data-sort="name"><span>名称 A-Z</span><span class="check"></span></button>
+  <button class="menu-item" data-sort="size"><span>文件大小 ↓</span><span class="check"></span></button>
+  <div class="menu-sep"></div>
+  <button class="menu-item" data-action="sync">同步磁盘</button>
+  <button class="menu-item" data-action="settings-library">资料库位置…</button>
+  <button class="menu-item" data-action="settings-inbox">待分类区…</button>
+  <button class="menu-item" data-action="settings-index">索引状态…</button>
+</div>
+
+<!-- 设置 -->
+<div class="sheet-backdrop" id="settingsBackdrop" hidden>
+  <div class="sheet" id="settingsSheet" role="dialog" aria-modal="true" aria-label="设置">
+    <header class="sheet-head">
+      <div class="sheet-title">设置</div>
+      <button class="icon-btn" id="btnSettingsClose" title="关闭">✕</button>
     </header>
-    <div class="repo-body">
-      <p class="repo-hint" id="locationHint">素材会按「类型 / 年 / 月」存放到这个文件夹。切换位置后，新上传的素材会保存到新地址。</p>
-      <div class="repo-field">
-        <input id="repoPathInput" placeholder="例如 D:\MediaLibrary" spellcheck="false">
-        <button class="ghost-btn" id="btnPickFolder">浏览…</button>
-      </div>
-      <div class="folder-browser" id="folderBrowser" hidden>
+    <div class="sheet-tabs" id="settingsTabs">
+      <button data-tab="library" class="active">资料库</button>
+      <button data-tab="inbox">待分类区</button>
+      <button data-tab="index">索引</button>
+    </div>
+    <div class="sheet-body" id="settingsBody">
+      <section class="sheet-panel" data-panel="library">
+        <div class="field-label">资料库位置</div>
+        <div class="path-box" id="repoPath"></div>
+        <div class="row-hint bad" id="repoWarning" hidden>资料库目录当前不可用，请检查磁盘或更改位置。</div>
+        <label class="check-row" id="migrateRow">
+          <input type="checkbox" id="migrateChk" checked>
+          <span id="migrateText">把现有素材一起迁移到新位置</span>
+        </label>
+        <div class="field-label" id="pendingLabel" hidden>已选择的新位置</div>
+        <div class="path-box pending" id="pendingPath" hidden></div>
+        <div class="sheet-actions">
+          <button class="btn" id="btnRepoBrowse">更改位置…</button>
+          <button class="btn" id="btnRepoOpen">打开文件夹</button>
+          <button class="btn" id="btnSync">同步磁盘</button>
+          <button class="btn primary" id="btnRepoApply" hidden>应用新位置</button>
+        </div>
+        <p class="hint">素材按「类型 / 年 / 月」存放。应用新位置时若勾选迁移，会把现有文件移动到新目录。</p>
+        <div class="stats-line" id="libraryStats"></div>
+      </section>
+
+      <section class="sheet-panel" data-panel="inbox" hidden>
+        <div class="field-label">待分类区位置</div>
+        <div class="path-box" id="inboxPath"></div>
+        <div class="inbox-stat" id="inboxStat">检查中…</div>
+        <div class="progress" id="inboxBar" hidden><div class="progress-fill" id="inboxFill"></div></div>
+        <div class="sheet-actions">
+          <button class="btn primary" id="btnClassify">一键分类</button>
+          <button class="btn" id="btnInboxOpen">打开文件夹</button>
+          <button class="btn" id="btnInboxBrowse">更改位置…</button>
+          <button class="btn" id="btnInboxList">文件列表</button>
+        </div>
+        <div class="field-label" id="inboxPendingLabel" hidden>已选择的新位置</div>
+        <div class="path-box pending" id="inboxPending" hidden></div>
+        <div class="sheet-actions" id="inboxApplyRow" hidden>
+          <button class="btn primary" id="btnInboxApply">应用新位置</button>
+        </div>
+        <p class="hint">把媒体文件拷进待分类区，点「一键分类」会自动归档、去重，并清理可处理的文件。</p>
+        <ul class="file-list" id="inboxFiles" hidden></ul>
+      </section>
+
+      <section class="sheet-panel" data-panel="index" hidden>
+        <div class="field-label">缩略图索引</div>
+        <div class="inbox-stat" id="indexText">检查中…</div>
+        <div class="progress"><div class="progress-fill" id="indexFill"></div></div>
+        <div class="sheet-actions">
+          <button class="btn primary" id="btnIndex">建立索引</button>
+        </div>
+        <p class="hint">照片缩略图缓存在本机；视频首帧在第一次显示时由浏览器生成并缓存。</p>
+        <div class="stats-line" id="envStats"></div>
+      </section>
+
+      <section class="sheet-view" id="folderBrowser" hidden>
         <div class="fb-head">
-          <button class="ghost-btn fb-up" id="fbUp" title="上一级">↑</button>
-          <span class="fb-path" id="fbPath">我的电脑</span>
+          <button class="icon-btn" id="fbUp" title="上一级">↑</button>
+          <div class="fb-path" id="fbPath">我的电脑</div>
         </div>
         <div class="fb-drives" id="fbDrives"></div>
         <div class="fb-list" id="fbList"></div>
         <div class="fb-foot">
-          <button class="ghost-btn" id="fbNew">新建文件夹</button>
-          <button class="primary-btn" id="fbChoose">选择此文件夹</button>
+          <button class="btn" id="fbNew">新建文件夹</button>
+          <button class="btn" id="fbCancel">取消</button>
+          <button class="btn primary" id="fbChoose">选择此文件夹</button>
         </div>
-      </div>
-      <label class="repo-migrate" id="repoMigrateRow">
-        <input type="checkbox" id="repoMigrate" checked>
-        <span id="repoMigrateText">把现有素材一起迁移到新位置</span>
-      </label>
-      <div class="repo-error" id="repoError" hidden></div>
-      <div class="repo-actions">
-        <button class="ghost-btn" id="btnRepoCancel">取消</button>
-        <button class="primary-btn" id="btnRepoApply">应用</button>
-      </div>
+      </section>
+
+      <div class="sheet-error" id="sheetError" hidden></div>
     </div>
   </div>
 </div>
 
+<!-- 删除确认 -->
+<div class="alert-backdrop" id="alertBackdrop" hidden>
+  <div class="alert">
+    <div class="alert-body">
+      <div class="alert-title" id="alertTitle"></div>
+      <div class="alert-text" id="alertText"></div>
+    </div>
+    <div class="alert-actions">
+      <button id="alertCancel">取消</button>
+      <button id="alertOk" class="danger">删除</button>
+    </div>
+  </div>
+</div>
+
+<!-- 上传队列 -->
+<aside class="uploader" id="uploader" hidden>
+  <header class="up-head">
+    <span>正在导入</span>
+    <button class="icon-btn" id="uploaderClose" title="收起">✕</button>
+  </header>
+  <div class="up-list" id="uploaderList"></div>
+  <div class="up-foot" id="uploaderFoot"></div>
+</aside>
+
+<input type="file" id="fileInput" multiple hidden>
+
+<div class="drop-overlay" id="dropOverlay">
+  <div class="drop-card">
+    <div class="drop-plus">+</div>
+    <div>拖入以导入照片和视频</div>
+  </div>
+</div>
+
 <div class="toasts" id="toasts"></div>
-<script src="/app.js"></script>
+
+<script type="module" src="/js/main.js"></script>
 </body>
 </html>

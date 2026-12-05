@@ -59,6 +59,7 @@ function ensureAiConfig(target) {
       tokens: Number(usage.tokens) || 0,
       at: typeof usage.at === 'string' ? usage.at : null,
     },
+    blocked: typeof raw.blocked === 'string' ? raw.blocked : '',
   };
   return target.ai;
 }
@@ -772,11 +773,23 @@ async function runAi() {
           break;
         } else if (result.kind === 'auth' || result.kind === 'model' || result.kind === 'config' || result.kind === 'unsupported') {
           aiState.lastError = result.message;
+          cfg.blocked = result.message;
+          try {
+            writeSettings(settings);
+          } catch {
+            /* ignore */
+          }
           break;
         } else if (result.kind === 'badjson' || result.kind === 'image') {
           db.aiSave(row.hash, { status: 'fail', error: result.message || '分析失败' });
           if (++bad >= 3) {
             aiState.lastError = result.message || '模型没有返回可用结果';
+            cfg.blocked = aiState.lastError;
+            try {
+              writeSettings(settings);
+            } catch {
+              /* ignore */
+            }
             break;
           }
         } else {
@@ -855,7 +868,7 @@ function scheduleAiKick(delay = 1500) {
   clearTimeout(aiStartTimer);
   aiStartTimer = setTimeout(() => {
     aiStartTimer = null;
-    if (settings.ai.enabled && ai.isConfigured(settings.ai) && db.aiPendingCount() > 0) kickAi();
+    if (settings.ai.enabled && ai.isConfigured(settings.ai) && !settings.ai.blocked && db.aiPendingCount() > 0) kickAi();
   }, delay);
 }
 
@@ -999,6 +1012,7 @@ app.post('/api/settings/ai', async (req, res) => {
   } else if (typeof body.apiKey === 'string' && body.apiKey.trim()) {
     cfg.apiKey = body.apiKey.trim().slice(0, 400);
   }
+  cfg.blocked = '';
   try {
     writeSettings(settings);
   } catch (err) {
@@ -1476,6 +1490,12 @@ app.post('/api/ai/start', (req, res) => {
   if (aiState.running) return res.status(409).json({ error: 'AI 正在分析中' });
   if (!db.aiPendingCount()) return res.json({ ok: true, started: false, reason: 'empty' });
   if (!mediaRootAvailable) return res.json({ ok: true, started: false, reason: 'unavailable' });
+  settings.ai.blocked = '';
+  try {
+    writeSettings(settings);
+  } catch {
+    /* ignore */
+  }
   kickAi();
   res.json({ ok: true, started: true });
 });

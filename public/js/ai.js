@@ -455,7 +455,16 @@ function renderStage(data) {
     refs.stageLater.hidden = true;
   } else {
     refs.stagePause.hidden = true;
-    if (suggestions.length) {
+    if (data.lastError) {
+      refs.stageSub.textContent = '分析已暂停';
+      refs.stageDone.hidden = false;
+      refs.stageDoneText.textContent = data.lastError;
+      refs.stageChips.innerHTML = '';
+      refs.stageAdopt.hidden = true;
+      refs.stageLater.hidden = true;
+      refs.stagePause.hidden = false;
+      refs.stagePause.textContent = '继续';
+    } else if (suggestions.length) {
       refs.stageSub.textContent = '识别完成，推荐新增标签';
       refs.stageDone.hidden = false;
       refs.stageDoneText.textContent = `已为 ${data.analyzed || 0} 张照片按内容归类。采纳后会自动回填到对应照片：`;

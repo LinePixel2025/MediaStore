@@ -16,3 +16,4 @@ desktop.ini
 
 # Electron 打包输出
 release/
+release-*/

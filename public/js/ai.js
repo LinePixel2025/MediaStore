@@ -482,5 +482,9 @@ function renderStage(data) {
       refs.stageLater.hidden = true;
     }
   }
+  const skippedNote = data.skipped > 0 ? `（${data.skipped} 张无法解码已跳过）` : '';
+  if (skippedNote && !refs.stageDone.hidden && !refs.stageDoneText.textContent.includes(skippedNote)) {
+    refs.stageDoneText.textContent += skippedNote;
+  }
   syncSpawner();
 }

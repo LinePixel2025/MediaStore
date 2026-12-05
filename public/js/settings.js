@@ -597,6 +597,10 @@ function renderAi() {
   } else {
     refs.aiStat.textContent = `全部照片已识别 · ${photos} 张`;
   }
+  const skipped = (data && data.skipped) || 0;
+  if (skipped > 0) {
+    refs.aiStat.innerHTML += ` <span class="warn">（${skipped} 张无法解码已跳过）</span>`;
+  }
 
   refs.btnAiStart.hidden = running;
   refs.btnAiStop.hidden = !running;

@@ -704,17 +704,12 @@ async function runAi() {
           continue;
         }
 
-        let file = null;
-        try {
-          file = await thumbs.ensureThumb(asset, 'ai', { mediaRoot: MEDIA_ROOT, cacheDir: THUMB_DIR });
-        } catch {
-          file = null;
-        }
-        if (!file) {
+        const src = resolveInRepo(row.rel_path);
+        if (!src || !fs.existsSync(src)) {
           transient++;
-          aiState.lastError = '部分照片暂时无法读取，已跳过';
+          aiState.lastError = '照片文件缺失：' + row.rel_path;
           if (transient >= 5) {
-            aiState.lastError = '连续多张照片无法读取，请检查资料库目录';
+            aiState.lastError = '连续多张照片文件缺失（例如 ' + row.rel_path + '），请检查资料库目录或同步磁盘';
             break;
           }
           aiState.runDone++;
@@ -727,6 +722,18 @@ async function runAi() {
         }
         transient = 0;
 
+        let file = null;
+        try {
+          file = await thumbs.ensureThumb(asset, 'ai', { mediaRoot: MEDIA_ROOT, cacheDir: THUMB_DIR });
+        } catch {
+          file = null;
+        }
+        if (!file) {
+          db.aiSave(row.hash, { status: 'skip', error: '无法解码该照片（HEIC 格式过新或文件损坏）' });
+          aiState.runDone++;
+          continue;
+        }
+
         let buffer = null;
         try {
           buffer = await fsp.readFile(file);
@@ -734,11 +741,7 @@ async function runAi() {
           buffer = null;
         }
         if (!buffer) {
-          transient++;
-          if (transient >= 5) {
-            aiState.lastError = '连续多张照片无法读取，请检查资料库目录';
-            break;
-          }
+          db.aiSave(row.hash, { status: 'skip', error: '无法读取分析缩略图' });
           aiState.runDone++;
           continue;
         }
@@ -1488,6 +1491,7 @@ app.post('/api/ai/start', (req, res) => {
   if (!cfg.enabled) return res.json({ ok: true, started: false, reason: 'disabled' });
   if (!ai.isConfigured(cfg)) return res.json({ ok: true, started: false, reason: 'unconfigured' });
   if (aiState.running) return res.status(409).json({ error: 'AI 正在分析中' });
+  db.clearFailedAi();
   if (!db.aiPendingCount()) return res.json({ ok: true, started: false, reason: 'empty' });
   if (!mediaRootAvailable) return res.json({ ok: true, started: false, reason: 'unavailable' });
   settings.ai.blocked = '';

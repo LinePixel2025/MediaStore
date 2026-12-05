@@ -1,6 +1,6 @@
 {
   "name": "media-store",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "private": true,
   "description": "本地媒体仓库：上传、自动分类、预览、管理素材",
   "author": "LineWeb Dev",

@@ -11,12 +11,14 @@ const multer = require('multer');
 const db = require('./lib/db');
 const ingest = require('./lib/ingest');
 const thumbs = require('./lib/thumbs');
+const ai = require('./lib/ai');
 
 const ROOT = __dirname;
 const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(ROOT, 'data');
 const PUBLIC_DIR = process.env.PUBLIC_DIR ? path.resolve(process.env.PUBLIC_DIR) : path.join(ROOT, 'public');
 const TMP_DIR = path.join(DATA_DIR, 'tmp');
 const THUMB_DIR = path.join(DATA_DIR, 'thumbs');
+const AI_CACHE_DIR = path.join(DATA_DIR, 'ai');
 const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json');
 const LIB_DIR = path.join(DATA_DIR, 'libraries');
 const LEGACY_DB = path.join(DATA_DIR, 'library.db');
@@ -42,6 +44,23 @@ function writeSettings(next) {
   const tmp = SETTINGS_FILE + '.tmp';
   fs.writeFileSync(tmp, JSON.stringify(next, null, 2));
   fs.renameSync(tmp, SETTINGS_FILE);
+}
+
+function ensureAiConfig(target) {
+  const raw = target.ai && typeof target.ai === 'object' ? target.ai : {};
+  const usage = raw.usage && typeof raw.usage === 'object' ? raw.usage : {};
+  target.ai = {
+    enabled: !!raw.enabled,
+    baseUrl: typeof raw.baseUrl === 'string' && raw.baseUrl.trim() ? raw.baseUrl.trim().slice(0, 400) : ai.DEFAULT_BASE,
+    model: typeof raw.model === 'string' && raw.model.trim() ? raw.model.trim().slice(0, 80) : 'gpt-4o-mini',
+    apiKey: typeof raw.apiKey === 'string' ? raw.apiKey.trim().slice(0, 400) : '',
+    usage: {
+      photos: Number(usage.photos) || 0,
+      tokens: Number(usage.tokens) || 0,
+      at: typeof usage.at === 'string' ? usage.at : null,
+    },
+  };
+  return target.ai;
 }
 
 function normPath(p) {
@@ -170,6 +189,7 @@ function ensureLibraries(fallbackRoot) {
 }
 
 const settings = readSettings();
+ensureAiConfig(settings);
 const fallbackRoot = settings.mediaRoot
   ? path.resolve(settings.mediaRoot)
   : (process.env.MEDIA_ROOT ? path.resolve(process.env.MEDIA_ROOT) : path.join(ROOT, 'media'));
@@ -579,16 +599,276 @@ function kickIndex() {
   runIndex().catch((err) => console.error('[index]', err));
 }
 
+const aiState = {
+  running: false,
+  stopping: false,
+  startedAt: null,
+  finishedAt: null,
+  lastRunAt: null,
+  runTotal: 0,
+  runDone: 0,
+  current: null,
+  lastError: null,
+};
+const AI_RATE_MS = Number(process.env.AI_RATE_MS) || 600;
+let aiAbort = null;
+let aiDonePromise = null;
+let aiStartTimer = null;
+let aiSuggestCache = null;
+
+function aiVocab() {
+  return (db.facets().tags || []).map((tag) => tag.name).slice(0, 32);
+}
+
+function aiStatusPayload() {
+  const cfg = settings.ai;
+  const stats = db.aiStats();
+  if (!aiSuggestCache) aiSuggestCache = db.aiSuggestions(6);
+  return {
+    enabled: !!cfg.enabled,
+    configured: ai.isConfigured(cfg),
+    model: cfg.model,
+    running: aiState.running,
+    stopping: aiState.stopping,
+    runDone: aiState.runDone,
+    runTotal: aiState.runTotal,
+    current: aiState.current,
+    lastError: aiState.lastError,
+    lastRunAt: aiState.lastRunAt,
+    photos: stats.photos,
+    analyzed: stats.analyzed,
+    skipped: stats.skipped,
+    failed: stats.failed,
+    pending: db.aiPendingCount(),
+    suggestions: aiSuggestCache,
+    usage: cfg.usage,
+  };
+}
+
+async function runAi() {
+  if (aiState.running) return aiState;
+  const cfg = settings.ai;
+  if (!cfg.enabled || !ai.isConfigured(cfg)) return aiState;
+  if (!mediaRootAvailable) {
+    aiState.lastError = '资料库目录不可用，已暂停 AI 分析';
+    return aiState;
+  }
+
+  aiState.running = true;
+  aiState.stopping = false;
+  aiState.startedAt = new Date().toISOString();
+  aiState.finishedAt = null;
+  aiState.lastError = null;
+  aiState.runDone = 0;
+  aiState.runTotal = db.aiPendingCount();
+  aiState.current = null;
+  aiAbort = new AbortController();
+  aiSuggestCache = null;
+
+  let vocab = aiVocab();
+  let analysed = 0;
+  let tokens = 0;
+  let transient = 0;
+  let bad = 0;
+  let processed = 0;
+
+  aiDonePromise = (async () => {
+    try {
+      while (!aiState.stopping) {
+        const rows = db.aiPending(1);
+        if (!rows.length) break;
+        const row = rows[0];
+        aiState.current = row.rel_path;
+        const asset = { hash: row.hash, relPath: row.rel_path, kind: row.kind, ext: row.ext };
+
+        if (!thumbs.isSupportedAsset(asset)) {
+          db.aiSave(row.hash, { status: 'skip', error: '该格式暂不支持分析' });
+          aiState.runDone++;
+          continue;
+        }
+
+        const cached = ai.readCache(AI_CACHE_DIR, row.hash);
+        if (cached) {
+          if (cached.tags && cached.tags.length) db.addTagsToAssetByHash(row.hash, cached.tags);
+          db.aiSave(row.hash, {
+            status: 'ok',
+            labels: cached.tags || [],
+            suggested: cached.suggest || [],
+            model: cached.model || cfg.model,
+          });
+          analysed++;
+          aiState.runDone++;
+          processed++;
+          if (processed % 50 === 0) vocab = aiVocab();
+          continue;
+        }
+
+        let file = null;
+        try {
+          file = await thumbs.ensureThumb(asset, 'ai', { mediaRoot: MEDIA_ROOT, cacheDir: THUMB_DIR });
+        } catch {
+          file = null;
+        }
+        if (!file) {
+          transient++;
+          aiState.lastError = '部分照片暂时无法读取，已跳过';
+          if (transient >= 5) {
+            aiState.lastError = '连续多张照片无法读取，请检查资料库目录';
+            break;
+          }
+          aiState.runDone++;
+          try {
+            await ai.sleep(300, aiAbort && aiAbort.signal);
+          } catch {
+            break;
+          }
+          continue;
+        }
+        transient = 0;
+
+        let buffer = null;
+        try {
+          buffer = await fsp.readFile(file);
+        } catch {
+          buffer = null;
+        }
+        if (!buffer) {
+          transient++;
+          if (transient >= 5) {
+            aiState.lastError = '连续多张照片无法读取，请检查资料库目录';
+            break;
+          }
+          aiState.runDone++;
+          continue;
+        }
+
+        const result = await ai.analyzeImage({
+          cfg,
+          imageBase64: buffer.toString('base64'),
+          vocab,
+          signal: aiAbort && aiAbort.signal,
+        });
+
+        if (result.ok) {
+          bad = 0;
+          if (result.tags && result.tags.length) db.addTagsToAssetByHash(row.hash, result.tags);
+          db.aiSave(row.hash, {
+            status: 'ok',
+            labels: result.tags || [],
+            suggested: result.suggest || [],
+            model: result.model || cfg.model,
+          });
+          ai
+            .writeCache(AI_CACHE_DIR, row.hash, {
+              tags: result.tags || [],
+              suggest: result.suggest || [],
+              model: result.model || cfg.model,
+              at: new Date().toISOString(),
+            })
+            .catch(() => {});
+          analysed++;
+          tokens += (result.usage && result.usage.total_tokens) || 0;
+        } else if (result.kind === 'aborted') {
+          break;
+        } else if (result.kind === 'auth' || result.kind === 'model' || result.kind === 'config' || result.kind === 'unsupported') {
+          aiState.lastError = result.message;
+          break;
+        } else if (result.kind === 'badjson' || result.kind === 'image') {
+          db.aiSave(row.hash, { status: 'fail', error: result.message || '分析失败' });
+          if (++bad >= 3) {
+            aiState.lastError = result.message || '模型没有返回可用结果';
+            break;
+          }
+        } else {
+          if (++transient >= 5) {
+            aiState.lastError = result.message || '接口暂时不可用，已暂停分析';
+            break;
+          }
+        }
+
+        aiState.runDone++;
+        processed++;
+        if (processed % 50 === 0) vocab = aiVocab();
+        if (!aiState.stopping) {
+          try {
+            await ai.sleep(AI_RATE_MS + Math.floor(Math.random() * 250), aiAbort && aiAbort.signal);
+          } catch {
+            break;
+          }
+        }
+      }
+    } finally {
+      aiState.running = false;
+      aiState.stopping = false;
+      aiState.current = null;
+      aiState.finishedAt = new Date().toISOString();
+      aiState.lastRunAt = new Date().toISOString();
+      aiAbort = null;
+      aiSuggestCache = null;
+      if (analysed) {
+        settings.ai.usage = {
+          photos: (settings.ai.usage.photos || 0) + analysed,
+          tokens: (settings.ai.usage.tokens || 0) + tokens,
+          at: aiState.lastRunAt,
+        };
+        try {
+          writeSettings(settings);
+        } catch {
+          /* 统计写入失败不影响分析结果 */
+        }
+      }
+    }
+  })();
+
+  await aiDonePromise;
+  return aiState;
+}
+
+function kickAi() {
+  clearTimeout(aiStartTimer);
+  aiStartTimer = null;
+  runAi().catch((err) => {
+    console.error('[ai]', err);
+    aiState.running = false;
+    aiState.stopping = false;
+  });
+}
+
+async function stopAi({ waitMs = 0 } = {}) {
+  if (!aiState.running) return aiState;
+  aiState.stopping = true;
+  try {
+    if (aiAbort) aiAbort.abort();
+  } catch {
+    /* ignore */
+  }
+  if (waitMs && aiDonePromise) {
+    await Promise.race([
+      aiDonePromise.catch(() => {}),
+      new Promise((resolve) => setTimeout(resolve, waitMs)),
+    ]);
+  }
+  return aiState;
+}
+
+function scheduleAiKick(delay = 1500) {
+  clearTimeout(aiStartTimer);
+  aiStartTimer = setTimeout(() => {
+    aiStartTimer = null;
+    if (settings.ai.enabled && ai.isConfigured(settings.ai) && db.aiPendingCount() > 0) kickAi();
+  }, delay);
+}
+
 const rescanState = { running: false };
 let uploadsInFlight = 0;
 let switchInProgress = false;
 
 function isBusy() {
-  return indexState.running || inboxState.running || rescanState.running || uploadsInFlight > 0;
+  return indexState.running || inboxState.running || rescanState.running || aiState.running || uploadsInFlight > 0;
 }
 
 function busyError(verb = '切换') {
-  const err = new Error(`正在同步磁盘、一键分类、建立索引或导入素材，请稍后再${verb}`);
+  const err = new Error(`正在同步磁盘、一键分类、建立索引、AI 分析或导入素材，请稍后再${verb}`);
   err.status = 409;
   return err;
 }
@@ -602,6 +882,7 @@ async function doSwitch(lib) {
   }
   switchInProgress = true;
   try {
+    if (aiState.running) await stopAi({ waitMs: 2500 });
     if (isBusy()) throw busyError();
 
     let available = true;
@@ -679,6 +960,56 @@ app.get('/api/settings', (req, res) => {
     inboxPath: INBOX_DIR,
     library: lib ? { id: lib.id, name: lib.name } : null,
   });
+});
+
+function aiPublicSettings() {
+  const cfg = settings.ai;
+  return {
+    enabled: !!cfg.enabled,
+    baseUrl: cfg.baseUrl,
+    model: cfg.model,
+    hasKey: !!cfg.apiKey,
+    keyHint: ai.maskKey(cfg.apiKey),
+    configured: ai.isConfigured(cfg),
+    usage: cfg.usage,
+  };
+}
+
+app.get('/api/settings/ai', (req, res) => {
+  res.json(aiPublicSettings());
+});
+
+app.post('/api/settings/ai', async (req, res) => {
+  const body = req.body || {};
+  const cfg = settings.ai;
+  if (typeof body.enabled === 'boolean') cfg.enabled = body.enabled;
+  if (typeof body.baseUrl === 'string') {
+    const norm = ai.normalizeBaseUrl(body.baseUrl);
+    if (!norm.ok) return res.status(400).json({ error: norm.error });
+    cfg.baseUrl = norm.baseUrl;
+  }
+  if (typeof body.model === 'string') {
+    const model = body.model.trim().slice(0, 80);
+    if (!model) return res.status(400).json({ error: '请填写模型名称' });
+    cfg.model = model;
+  }
+  if (body.clearKey) {
+    cfg.apiKey = '';
+    cfg.enabled = false;
+  } else if (typeof body.apiKey === 'string' && body.apiKey.trim()) {
+    cfg.apiKey = body.apiKey.trim().slice(0, 400);
+  }
+  try {
+    writeSettings(settings);
+  } catch (err) {
+    return res.status(500).json({ error: '保存设置失败：' + err.message });
+  }
+  if (!cfg.enabled || !ai.isConfigured(cfg)) {
+    await stopAi({ waitMs: 2000 });
+  } else {
+    scheduleAiKick();
+  }
+  res.json({ ok: true, ...aiPublicSettings() });
 });
 
 app.get('/api/libraries', (req, res) => {
@@ -837,6 +1168,7 @@ app.delete('/api/libraries/:id', async (req, res) => {
 app.post('/api/settings/repo', async (req, res) => {
   try {
     if (switchInProgress) return res.status(409).json({ error: '正在切换资料库，请稍候' });
+    if (aiState.running) await stopAi({ waitMs: 2500 });
     if (isBusy()) return res.status(409).json({ error: '正在同步磁盘、分类或建立索引，请稍后再切换' });
 
     const raw = String((req.body && req.body.path) || '').trim().replace(/^["']|["']$/g, '');
@@ -1133,6 +1465,83 @@ app.post('/api/index', (req, res) => {
   res.json({ ok: true, started: true, ...stats, ...indexState });
 });
 
+app.get('/api/ai/status', (req, res) => {
+  res.json(aiStatusPayload());
+});
+
+app.post('/api/ai/start', (req, res) => {
+  const cfg = settings.ai;
+  if (!cfg.enabled) return res.json({ ok: true, started: false, reason: 'disabled' });
+  if (!ai.isConfigured(cfg)) return res.json({ ok: true, started: false, reason: 'unconfigured' });
+  if (aiState.running) return res.status(409).json({ error: 'AI 正在分析中' });
+  if (!db.aiPendingCount()) return res.json({ ok: true, started: false, reason: 'empty' });
+  if (!mediaRootAvailable) return res.json({ ok: true, started: false, reason: 'unavailable' });
+  kickAi();
+  res.json({ ok: true, started: true });
+});
+
+app.post('/api/ai/stop', async (req, res) => {
+  await stopAi({ waitMs: 2000 });
+  res.json({ ok: true, ...aiStatusPayload() });
+});
+
+app.post('/api/ai/test', async (req, res) => {
+  const body = req.body || {};
+  const cfg = {
+    baseUrl: typeof body.baseUrl === 'string' && body.baseUrl.trim() ? body.baseUrl.trim() : settings.ai.baseUrl,
+    model: typeof body.model === 'string' && body.model.trim() ? body.model.trim() : settings.ai.model,
+    apiKey: typeof body.apiKey === 'string' && body.apiKey.trim() ? body.apiKey.trim() : settings.ai.apiKey,
+  };
+  const result = await ai.testConnection(cfg);
+  res.json(result);
+});
+
+app.post('/api/ai/suggestions/adopt', (req, res) => {
+  const raw = Array.isArray(req.body && req.body.names) ? req.body.names : [];
+  const names = [];
+  const seen = new Set();
+  for (const item of raw) {
+    const name = String(item == null ? '' : item).trim().replace(/[,，]/g, '').slice(0, 24);
+    if (name && !seen.has(name)) {
+      seen.add(name);
+      names.push(name);
+    }
+    if (names.length >= 8) break;
+  }
+  if (!names.length) return res.status(400).json({ error: '请选择要采纳的标签' });
+
+  const adopted = [];
+  const skipped = [];
+  for (const name of names) {
+    const rows = db.aiRowsForName(name);
+    if (!rows.length) {
+      skipped.push({ name, reason: '没有匹配的照片' });
+      continue;
+    }
+    let photos = 0;
+    for (const row of rows) {
+      let list;
+      try {
+        list = JSON.parse(row.suggested || '[]');
+      } catch {
+        list = [];
+      }
+      if (!list.includes(name)) continue;
+      const merged = db.addTagsToAssetByHash(row.hash, [name]);
+      if (merged.missing) continue;
+      if (merged.added.length) photos++;
+      db.aiMarkAdopted(
+        row.hash,
+        list.filter((item) => item !== name)
+      );
+    }
+    if (photos) adopted.push({ name, photos });
+    else skipped.push({ name, reason: '照片标签已满或不支持' });
+  }
+  aiSuggestCache = null;
+  res.json({ ok: true, adopted, skipped });
+});
+
 app.get('/api/assets', (req, res) => {
   const { kind, year, month, tag, q, sort } = req.query;
   const result = db.listAssets({
@@ -1183,6 +1592,7 @@ app.delete('/api/assets/:id', async (req, res) => {
   if (full) await fsp.rm(full, { force: true }).catch(() => {});
   db.deleteById(asset.id);
   db.deleteThumb(asset.hash);
+  db.deleteAiResult(asset.hash);
   res.json({ ok: true });
 });
 
@@ -1275,6 +1685,7 @@ app.post('/api/rescan', async (req, res) => {
     }
 
     if (added) kickIndex();
+    db.pruneAiResults();
     res.json({ added, removed, scanned: files.length });
   } catch (err) {
     console.error('[rescan]', err);
@@ -1300,6 +1711,7 @@ function start({ port = DEFAULT_PORT, host = HOST } = {}) {
       console.log(`MediaStore 已启动: http://${host}:${actualPort}`);
       console.log(`媒体仓库目录: ${MEDIA_ROOT}`);
       startupIndexTimer = setTimeout(kickIndex, 1500);
+      scheduleAiKick(5000);
       resolve({ server, port: actualPort });
     });
     server.once('error', reject);
@@ -1316,6 +1728,15 @@ function close() {
       if (startupIndexTimer) {
         clearTimeout(startupIndexTimer);
         startupIndexTimer = null;
+      }
+      if (aiStartTimer) {
+        clearTimeout(aiStartTimer);
+        aiStartTimer = null;
+      }
+      try {
+        if (aiAbort) aiAbort.abort();
+      } catch {
+        /* ignore */
       }
       try {
         thumbs.shutdown();

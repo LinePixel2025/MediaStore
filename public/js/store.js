@@ -51,6 +51,8 @@ export const state = {
   activeLibraryId: null,
   inbox: null,
   index: null,
+  ai: null,
+  aiSettings: null,
   current: null,
   viewerIndex: -1,
   loading: false,

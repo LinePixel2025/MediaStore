@@ -30,6 +30,7 @@ import {
   activateLibrary,
 } from './settings.js';
 import { initUploader, openPicker } from './uploader.js';
+import { initAiHud, refreshAiStatus, stageEscape } from './ai.js';
 
 const app = document.getElementById('app');
 const scrim = document.getElementById('sidebarScrim');
@@ -190,6 +191,10 @@ function bindChrome() {
     if (viewerKey(event)) return;
 
     if (event.key === 'Escape') {
+      if (stageEscape()) {
+        event.preventDefault();
+        return;
+      }
       if (settingsEscape()) {
         event.preventDefault();
         return;
@@ -225,6 +230,7 @@ function bindChrome() {
     pollIndex();
     inboxWasRunning = false;
     pollInbox();
+    refreshAiStatus();
   });
   document.addEventListener('index:kick', () => {
     indexKickPolls = 30;
@@ -351,6 +357,7 @@ function boot() {
   bindChrome();
   initViewer();
   initSettings();
+  initAiHud();
   initUploader();
   bindGrid({ onOpen: openViewer });
 

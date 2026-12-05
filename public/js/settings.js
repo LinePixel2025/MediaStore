@@ -4,6 +4,7 @@ import { esc, fmtSize, shortName, toast, confirmAlert, hidePopovers } from './ui
 import { reloadLibrary, renderSidebar } from './grid.js';
 import { isOpen as isViewerOpen, close as closeViewer } from './viewer.js';
 import { resetPosterCache } from './poster.js';
+import { refreshAiStatus, kickAiPoll } from './ai.js';
 
 const refs = {};
 let open = false;
@@ -64,6 +65,21 @@ export function initSettings() {
   refs.btnIndex = document.getElementById('btnIndex');
   refs.envStats = document.getElementById('envStats');
 
+  refs.aiEnabled = document.getElementById('aiEnabled');
+  refs.aiBaseUrl = document.getElementById('aiBaseUrl');
+  refs.aiModel = document.getElementById('aiModel');
+  refs.aiKey = document.getElementById('aiKey');
+  refs.aiKeyHint = document.getElementById('aiKeyHint');
+  refs.btnAiSave = document.getElementById('btnAiSave');
+  refs.btnAiTest = document.getElementById('btnAiTest');
+  refs.btnAiClear = document.getElementById('btnAiClear');
+  refs.aiStat = document.getElementById('aiStat');
+  refs.aiFill = document.getElementById('aiFill');
+  refs.btnAiStart = document.getElementById('btnAiStart');
+  refs.btnAiStop = document.getElementById('btnAiStop');
+  refs.aiError = document.getElementById('aiError');
+  refs.aiUsage = document.getElementById('aiUsage');
+
   refs.folderBrowser = document.getElementById('folderBrowser');
   refs.fbUp = document.getElementById('fbUp');
   refs.fbPath = document.getElementById('fbPath');
@@ -99,6 +115,15 @@ export function initSettings() {
   refs.btnInboxList.addEventListener('click', toggleInboxList);
   refs.btnIndex.addEventListener('click', startIndex);
 
+  refs.btnAiSave.addEventListener('click', saveAi);
+  refs.btnAiTest.addEventListener('click', testAi);
+  refs.btnAiClear.addEventListener('click', clearAiKey);
+  refs.btnAiStart.addEventListener('click', startAi);
+  refs.btnAiStop.addEventListener('click', pauseAi);
+  window.addEventListener('ai:status', () => {
+    if (open) renderAi();
+  });
+
   refs.fbUp.addEventListener('click', () => {
     if (fb.parent) loadFs(fb.parent);
   });
@@ -130,6 +155,7 @@ export function openSettings(initial = 'library') {
     if (!open || browsing) return;
     renderInbox();
     renderIndex();
+    renderAi();
   }, 1200);
 }
 
@@ -168,6 +194,7 @@ function renderAll() {
   renderLibrary();
   renderInbox();
   renderIndex();
+  renderAi();
 }
 
 async function refreshFresh() {
@@ -192,6 +219,14 @@ async function refreshFresh() {
   } catch {
     /* ignore */
   }
+  try {
+    state.aiSettings = await api('/api/settings/ai');
+    renderAiSettings();
+  } catch {
+    /* ignore */
+  }
+  await refreshAiStatus();
+  renderAi();
 }
 
 function renderLibrary() {
@@ -520,6 +555,183 @@ function renderIndex() {
 
   const env = state.env || {};
   refs.envStats.innerHTML = `<div>数据目录：${esc(env.dataDir || '—')}</div><div>资料库：${esc(env.mediaRoot || '—')}</div>`;
+}
+
+function renderAiSettings() {
+  const cfg = state.aiSettings;
+  if (!cfg || !refs.aiBaseUrl) return;
+  if (document.activeElement !== refs.aiEnabled) refs.aiEnabled.checked = !!cfg.enabled;
+  if (document.activeElement !== refs.aiBaseUrl) refs.aiBaseUrl.value = cfg.baseUrl || '';
+  if (document.activeElement !== refs.aiModel) refs.aiModel.value = cfg.model || '';
+  refs.aiKey.value = '';
+  refs.aiKey.placeholder = cfg.hasKey ? `已保存 ${cfg.keyHint}，留空保持不变` : 'sk-…';
+  refs.aiKeyHint.hidden = !cfg.hasKey;
+  refs.aiKeyHint.textContent = cfg.hasKey ? `已保存密钥 ${cfg.keyHint}，不会回传到页面。` : '';
+}
+
+function renderAi() {
+  if (!refs.aiStat) return;
+  const data = state.ai;
+  const cfg = state.aiSettings;
+  const enabled = data ? data.enabled : !!(cfg && cfg.enabled);
+  const configured = data ? data.configured : !!(cfg && cfg.configured);
+  const running = !!(data && data.running);
+  const pending = (data && data.pending) || 0;
+  const photos = (data && data.photos) || 0;
+  const analyzed = (data && data.analyzed) || 0;
+
+  const pct = running && data.runTotal ? Math.min(100, Math.round(((data.runDone || 0) / data.runTotal) * 100)) : 0;
+  refs.aiFill.style.width = pct + '%';
+
+  if (!enabled) {
+    refs.aiStat.textContent = 'AI 未启用';
+  } else if (!configured) {
+    refs.aiStat.textContent = '已启用，等待填写接口、模型与 API Key';
+  } else if (running) {
+    const current = data.current ? ` · ${esc(shortName(data.current, 18))}` : '';
+    refs.aiStat.innerHTML = `正在识别 <span class="num">${data.runDone || 0}</span> / ${data.runTotal || 0}${current}`;
+  } else if (!photos) {
+    refs.aiStat.textContent = '资料库里还没有照片';
+  } else if (pending > 0) {
+    refs.aiStat.innerHTML = `已识别 <span class="num">${analyzed}</span> / ${photos}，还有 ${pending} 张待分析`;
+  } else {
+    refs.aiStat.textContent = `全部照片已识别 · ${photos} 张`;
+  }
+
+  refs.btnAiStart.hidden = running;
+  refs.btnAiStop.hidden = !running;
+  refs.btnAiStart.disabled = running || !enabled || !configured || !pending;
+  refs.btnAiStart.textContent = enabled && configured && !pending ? '暂无待分析' : '开始分析';
+
+  if (data && data.lastError) {
+    refs.aiError.textContent = data.lastError;
+    refs.aiError.hidden = false;
+  } else {
+    refs.aiError.hidden = true;
+  }
+
+  const usage = (data && data.usage) || (cfg && cfg.usage);
+  if (usage && (usage.photos || usage.tokens)) {
+    refs.aiUsage.textContent = `累计分析 ${usage.photos || 0} 张 · 约 ${((usage.tokens || 0) / 1000).toFixed(1)}k tokens`;
+  } else {
+    refs.aiUsage.textContent = '';
+  }
+}
+
+async function saveAi() {
+  hideError();
+  const label = refs.btnAiSave.textContent;
+  refs.btnAiSave.disabled = true;
+  refs.btnAiSave.textContent = '保存中…';
+  try {
+    const payload = {
+      enabled: refs.aiEnabled.checked,
+      baseUrl: refs.aiBaseUrl.value.trim(),
+      model: refs.aiModel.value.trim(),
+    };
+    const key = refs.aiKey.value.trim();
+    if (key) payload.apiKey = key;
+    const data = await api('/api/settings/ai', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    state.aiSettings = data;
+    renderAiSettings();
+    kickAiPoll();
+    await refreshAiStatus();
+    renderAi();
+    toast(data.enabled && data.configured ? 'AI 设置已保存，开始识别照片' : 'AI 设置已保存');
+  } catch (err) {
+    showError(err.message);
+  } finally {
+    refs.btnAiSave.disabled = false;
+    refs.btnAiSave.textContent = label;
+  }
+}
+
+async function testAi() {
+  hideError();
+  const label = refs.btnAiTest.textContent;
+  refs.btnAiTest.disabled = true;
+  refs.btnAiTest.textContent = '测试中…';
+  try {
+    const payload = { baseUrl: refs.aiBaseUrl.value.trim(), model: refs.aiModel.value.trim() };
+    const key = refs.aiKey.value.trim();
+    if (key) payload.apiKey = key;
+    const data = await api('/api/ai/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (data.ok) toast(`连接正常 · ${data.latencyMs}ms`);
+    else showError(data.message || '连接失败');
+  } catch (err) {
+    showError(err.message);
+  } finally {
+    refs.btnAiTest.disabled = false;
+    refs.btnAiTest.textContent = label;
+  }
+}
+
+async function clearAiKey() {
+  const ok = await confirmAlert({
+    title: '清除 API Key？',
+    text: '清除后 AI 分析会暂停，已识别结果会保留。',
+    okText: '清除',
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    const data = await api('/api/settings/ai', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ clearKey: true }),
+    });
+    state.aiSettings = data;
+    renderAiSettings();
+    kickAiPoll();
+    await refreshAiStatus();
+    renderAi();
+    toast('已清除 API Key');
+  } catch (err) {
+    showError(err.message);
+  }
+}
+
+async function startAi() {
+  hideError();
+  try {
+    const data = await api('/api/ai/start', { method: 'POST' });
+    if (!data.started) {
+      const reasons = {
+        disabled: '请先启用 AI',
+        unconfigured: '请先填写接口、模型和 API Key',
+        empty: '没有待分析的照片',
+        unavailable: '资料库目录不可用',
+      };
+      showError(reasons[data.reason] || '暂时无法开始分析');
+      return;
+    }
+    toast('开始分析照片');
+    kickAiPoll();
+    await refreshAiStatus();
+    renderAi();
+  } catch (err) {
+    showError(err.message);
+  }
+}
+
+async function pauseAi() {
+  try {
+    await api('/api/ai/stop', { method: 'POST' });
+    toast('已暂停 AI 分析');
+    kickAiPoll();
+    await refreshAiStatus();
+    renderAi();
+  } catch (err) {
+    showError(err.message);
+  }
 }
 
 function summaryText(summary) {

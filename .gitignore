@@ -13,3 +13,6 @@ Thumbs.db
 desktop.ini
 .DS_Store
 *.log
+
+# Electron 打包输出
+release/

@@ -3,9 +3,13 @@
   "version": "1.0.0",
   "private": true,
   "description": "本地媒体仓库：上传、自动分类、预览、管理素材",
-  "main": "server.js",
+  "author": "LineWeb Dev",
+  "main": "electron/main.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "app": "electron .",
+    "pack": "electron-builder --dir",
+    "dist": "electron-builder --win nsis portable"
   },
   "engines": {
     "node": ">=22"
@@ -16,5 +20,64 @@
     "heic-convert": "^2.1.0",
     "multer": "^2.0.2",
     "sharp": "^0.35.6"
+  },
+  "devDependencies": {
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.lineweb.mediastore",
+    "productName": "MediaStore",
+    "copyright": "Copyright © 2026 LineWeb Dev",
+    "directories": {
+      "output": "release",
+      "buildResources": "assets"
+    },
+    "files": [
+      "electron/**/*",
+      "server.js",
+      "lib/**/*",
+      "public/**/*",
+      "assets/icon.ico",
+      "assets/icon-1024.png",
+      "node_modules/**/*",
+      "package.json",
+      "!**/*.log",
+      "!data/**",
+      "!media/**",
+      "!待分类区/**",
+      "!release/**"
+    ],
+    "asar": false,
+    "npmRebuild": false,
+    "win": {
+      "icon": "assets/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "MediaStore",
+      "artifactName": "MediaStore-Setup-${version}.${ext}"
+    },
+    "portable": {
+      "artifactName": "MediaStore-Portable-${version}.${ext}"
+    }
   }
 }

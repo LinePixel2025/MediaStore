@@ -13,12 +13,19 @@ const ingest = require('./lib/ingest');
 const thumbs = require('./lib/thumbs');
 
 const ROOT = __dirname;
-const DATA_DIR = path.join(ROOT, 'data');
+const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(ROOT, 'data');
+const PUBLIC_DIR = process.env.PUBLIC_DIR ? path.resolve(process.env.PUBLIC_DIR) : path.join(ROOT, 'public');
 const TMP_DIR = path.join(DATA_DIR, 'tmp');
 const THUMB_DIR = path.join(DATA_DIR, 'thumbs');
 const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json');
-const PORT = Number(process.env.PORT) || 3210;
+const DEFAULT_PORT = process.env.PORT !== undefined ? Number(process.env.PORT) : 3210;
 const HOST = process.env.HOST || '127.0.0.1';
+
+let server = null;
+let actualPort = DEFAULT_PORT;
+let mediaRootAvailable = true;
+let closing = null;
+let startupIndexTimer = null;
 
 function readSettings() {
   try {
@@ -38,9 +45,17 @@ let MEDIA_ROOT = settings.mediaRoot
   : (process.env.MEDIA_ROOT ? path.resolve(process.env.MEDIA_ROOT) : path.join(ROOT, 'media'));
 
 // 待分类区：用户把素材拷进这里，网页端点「一键分类」后自动入库并清空
-let INBOX_DIR = settings.inboxDir ? path.resolve(settings.inboxDir) : path.join(ROOT, '待分类区');
+let INBOX_DIR = settings.inboxDir
+  ? path.resolve(settings.inboxDir)
+  : (process.env.INBOX_DIR ? path.resolve(process.env.INBOX_DIR) : path.join(ROOT, '待分类区'));
 
-for (const dir of [MEDIA_ROOT, DATA_DIR, TMP_DIR]) fs.mkdirSync(dir, { recursive: true });
+for (const dir of [DATA_DIR, TMP_DIR]) fs.mkdirSync(dir, { recursive: true });
+try {
+  fs.mkdirSync(MEDIA_ROOT, { recursive: true });
+} catch (err) {
+  mediaRootAvailable = false;
+  console.warn('[library] 资料库目录不可用（可稍后在设置里更换）:', MEDIA_ROOT, err.message);
+}
 try {
   fs.mkdirSync(INBOX_DIR, { recursive: true });
 } catch (err) {
@@ -50,8 +65,41 @@ db.init(path.join(DATA_DIR, 'library.db'));
 
 const app = express();
 app.disable('x-powered-by');
+
+// 本地服务只接受本机来源，避免被外部网页通过 DNS rebinding / 跨站请求操作用户文件
+app.use((req, res, next) => {
+  res.setHeader(
+    'Content-Security-Policy',
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
+      "img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; font-src 'self'"
+  );
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+
+  const host = String(req.headers.host || '');
+  let hostname = '';
+  try {
+    hostname = new URL('http://' + host).hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  } catch {
+    return res.status(403).end();
+  }
+  if (hostname !== '127.0.0.1' && hostname !== 'localhost' && hostname !== '::1') {
+    return res.status(403).end();
+  }
+
+  const origin = req.headers.origin;
+  if (origin) {
+    try {
+      if (new URL(origin).host !== host) return res.status(403).end();
+    } catch {
+      return res.status(403).end();
+    }
+  }
+  next();
+});
+
 app.use(express.json({ limit: '1mb' }));
-app.use(express.static(path.join(ROOT, 'public')));
+app.use(express.static(PUBLIC_DIR));
 
 // 文件夹名含中文，URL 中为 encodeURIComponent 后的形式，express 会自动解码
 // 资料库位置可在运行时切换，因此静态目录通过可变句柄挂载
@@ -394,7 +442,15 @@ function kickIndex() {
 }
 
 app.get('/api/env', (req, res) => {
-  res.json({ mediaRoot: MEDIA_ROOT, inboxPath: INBOX_DIR, port: PORT, platform: process.platform, startedAt: fmtLocalDate(new Date()) });
+  res.json({
+    mediaRoot: MEDIA_ROOT,
+    mediaRootAvailable,
+    inboxPath: INBOX_DIR,
+    dataDir: DATA_DIR,
+    port: actualPort,
+    platform: process.platform,
+    startedAt: fmtLocalDate(new Date()),
+  });
 });
 
 app.get('/api/settings', (req, res) => {
@@ -448,6 +504,7 @@ app.post('/api/settings/repo', async (req, res) => {
     settings.mediaRoot = nextRoot;
     writeSettings(settings);
     MEDIA_ROOT = nextRoot;
+    mediaRootAvailable = true;
     mediaStatic = express.static(MEDIA_ROOT, { index: false, maxAge: '1h' });
 
     res.json({ ok: true, mediaRoot: MEDIA_ROOT, migrated, failed, failures });
@@ -571,6 +628,16 @@ app.post('/api/inbox/open', async (req, res) => {
     res.json({ ok: true, path: INBOX_DIR });
   } catch (err) {
     res.status(500).json({ error: err.message || '无法打开待分类区文件夹' });
+  }
+});
+
+app.post('/api/library/open', async (req, res) => {
+  try {
+    await fsp.mkdir(MEDIA_ROOT, { recursive: true });
+    openOnDisk(MEDIA_ROOT, false);
+    res.json({ ok: true, path: MEDIA_ROOT });
+  } catch (err) {
+    res.status(500).json({ error: err.message || '无法打开资料库文件夹' });
   }
 });
 
@@ -833,8 +900,61 @@ app.use((err, req, res, next) => {
   res.status(500).json({ error: err.message || '服务器内部错误' });
 });
 
-app.listen(PORT, HOST, () => {
-  console.log(`MediaStore 已启动: http://${HOST}:${PORT}`);
-  console.log(`媒体仓库目录: ${MEDIA_ROOT}`);
-  setTimeout(kickIndex, 1500);
-});
+function start({ port = DEFAULT_PORT, host = HOST } = {}) {
+  if (server) return Promise.resolve({ server, port: actualPort });
+  return new Promise((resolve, reject) => {
+    server = app.listen(port, host, () => {
+      actualPort = server.address().port;
+      console.log(`MediaStore 已启动: http://${host}:${actualPort}`);
+      console.log(`媒体仓库目录: ${MEDIA_ROOT}`);
+      startupIndexTimer = setTimeout(kickIndex, 1500);
+      resolve({ server, port: actualPort });
+    });
+    server.once('error', reject);
+  });
+}
+
+function close() {
+  if (closing) return closing;
+  closing = new Promise((resolve) => {
+    let finished = false;
+    const done = () => {
+      if (finished) return;
+      finished = true;
+      if (startupIndexTimer) {
+        clearTimeout(startupIndexTimer);
+        startupIndexTimer = null;
+      }
+      try {
+        thumbs.shutdown();
+      } catch {
+        /* ignore */
+      }
+      try {
+        db.close();
+      } catch {
+        /* ignore */
+      }
+      resolve();
+    };
+    if (!server) return done();
+    try {
+      server.closeAllConnections?.();
+    } catch {
+      /* ignore */
+    }
+    server.close(() => done());
+    const timer = setTimeout(done, 3000);
+    if (timer.unref) timer.unref();
+  });
+  return closing;
+}
+
+if (require.main === module) {
+  start().catch((err) => {
+    console.error('[server] 启动失败:', err);
+    process.exitCode = 1;
+  });
+}
+
+module.exports = { app, start, close };

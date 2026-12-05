@@ -18,6 +18,8 @@ const PUBLIC_DIR = process.env.PUBLIC_DIR ? path.resolve(process.env.PUBLIC_DIR)
 const TMP_DIR = path.join(DATA_DIR, 'tmp');
 const THUMB_DIR = path.join(DATA_DIR, 'thumbs');
 const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json');
+const LIB_DIR = path.join(DATA_DIR, 'libraries');
+const LEGACY_DB = path.join(DATA_DIR, 'library.db');
 const DEFAULT_PORT = process.env.PORT !== undefined ? Number(process.env.PORT) : 3210;
 const HOST = process.env.HOST || '127.0.0.1';
 
@@ -35,21 +37,152 @@ function readSettings() {
   }
 }
 
-function writeSettings(settings) {
-  fs.writeFileSync(SETTINGS_FILE, JSON.stringify(settings, null, 2));
+function writeSettings(next) {
+  // 原子写：注册表丢失会导致 library.db 失联，宁可在临时文件上失败
+  const tmp = SETTINGS_FILE + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(next, null, 2));
+  fs.renameSync(tmp, SETTINGS_FILE);
+}
+
+function normPath(p) {
+  const resolved = path.resolve(p);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function rootsOverlap(a, b) {
+  const na = normPath(a);
+  const nb = normPath(b);
+  return isSameOrInside(na, nb) || isSameOrInside(nb, na);
+}
+
+function clampName(raw) {
+  return String(raw == null ? '' : raw)
+    .replace(/[\u0000-\u001f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 40);
+}
+
+function defaultLibraryName(root) {
+  return clampName(path.basename(root)) || '资料库';
+}
+
+function uniqueLibraryName(name, exceptId) {
+  const taken = new Set(
+    (settings.libraries || [])
+      .filter((lib) => lib.id !== exceptId)
+      .map((lib) => lib.name.toLowerCase())
+  );
+  if (!taken.has(name.toLowerCase())) return name;
+  for (let i = 2; i < 1000; i++) {
+    const candidate = `${name} ${i}`;
+    if (!taken.has(candidate.toLowerCase())) return candidate;
+  }
+  return name;
+}
+
+function libraryDbPath(lib) {
+  if (lib.dbPath) return path.resolve(lib.dbPath);
+  return lib.legacy ? LEGACY_DB : path.join(LIB_DIR, lib.id, 'library.db');
+}
+
+function findLibrary(id) {
+  return (settings.libraries || []).find((lib) => lib.id === id) || null;
+}
+
+function activeLibrary() {
+  return findLibrary(settings.activeLibraryId) || (settings.libraries || [])[0] || null;
+}
+
+function libraryDto(lib) {
+  return {
+    id: lib.id,
+    name: lib.name,
+    root: lib.root,
+    dbPath: lib.dbPath,
+    legacy: !!lib.legacy,
+    active: lib.id === settings.activeLibraryId,
+    createdAt: lib.createdAt,
+    lastOpenedAt: lib.lastOpenedAt,
+  };
+}
+
+function ensureLibraries(fallbackRoot) {
+  const raw = Array.isArray(settings.libraries) ? settings.libraries : [];
+  const seenIds = new Set();
+  const seenDb = new Set();
+  let legacySeen = false;
+  const libs = [];
+
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const id = typeof entry.id === 'string' ? entry.id.trim() : '';
+    if (!id || seenIds.has(id)) continue;
+    const rawRoot = String(entry.root || '').trim();
+    if (!rawRoot || !path.isAbsolute(rawRoot)) continue;
+
+    const root = path.resolve(rawRoot);
+    const legacy = !!entry.legacy && !legacySeen;
+    if (legacy) legacySeen = true;
+    const createdAt = typeof entry.createdAt === 'string' ? entry.createdAt : fmtLocalDate(new Date());
+    let dbPath;
+    if (legacy) {
+      dbPath = LEGACY_DB;
+    } else if (entry.dbPath && path.isAbsolute(String(entry.dbPath)) && !seenDb.has(normPath(entry.dbPath))) {
+      dbPath = path.resolve(entry.dbPath);
+    } else {
+      dbPath = path.join(LIB_DIR, id, 'library.db');
+    }
+
+    seenIds.add(id);
+    seenDb.add(normPath(dbPath));
+    libs.push({
+      id,
+      name: clampName(entry.name) || defaultLibraryName(root),
+      root,
+      legacy,
+      dbPath,
+      createdAt,
+      lastOpenedAt: typeof entry.lastOpenedAt === 'string' ? entry.lastOpenedAt : createdAt,
+    });
+  }
+
+  if (!libs.length) {
+    const now = fmtLocalDate(new Date());
+    libs.push({
+      id: 'default',
+      name: defaultLibraryName(fallbackRoot),
+      root: fallbackRoot,
+      legacy: true,
+      dbPath: LEGACY_DB,
+      createdAt: now,
+      lastOpenedAt: now,
+    });
+  }
+
+  settings.libraries = libs;
+  const wanted = typeof settings.activeLibraryId === 'string' ? findLibrary(settings.activeLibraryId) : null;
+  const active = wanted || libs.find((lib) => lib.legacy) || libs[0];
+  settings.activeLibraryId = active.id;
+  settings.mediaRoot = active.root;
+  writeSettings(settings);
+  return active;
 }
 
 const settings = readSettings();
-let MEDIA_ROOT = settings.mediaRoot
+const fallbackRoot = settings.mediaRoot
   ? path.resolve(settings.mediaRoot)
   : (process.env.MEDIA_ROOT ? path.resolve(process.env.MEDIA_ROOT) : path.join(ROOT, 'media'));
+
+ensureLibraries(fallbackRoot);
+let MEDIA_ROOT = activeLibrary().root;
 
 // 待分类区：用户把素材拷进这里，网页端点「一键分类」后自动入库并清空
 let INBOX_DIR = settings.inboxDir
   ? path.resolve(settings.inboxDir)
   : (process.env.INBOX_DIR ? path.resolve(process.env.INBOX_DIR) : path.join(ROOT, '待分类区'));
 
-for (const dir of [DATA_DIR, TMP_DIR]) fs.mkdirSync(dir, { recursive: true });
+for (const dir of [DATA_DIR, TMP_DIR, LIB_DIR]) fs.mkdirSync(dir, { recursive: true });
 try {
   fs.mkdirSync(MEDIA_ROOT, { recursive: true });
 } catch (err) {
@@ -61,7 +194,7 @@ try {
 } catch (err) {
   console.warn('[inbox] 待分类区目录不可用:', INBOX_DIR, err.message);
 }
-db.init(path.join(DATA_DIR, 'library.db'));
+db.init(libraryDbPath(activeLibrary()));
 
 const app = express();
 app.disable('x-powered-by');
@@ -103,7 +236,12 @@ app.use(express.static(PUBLIC_DIR));
 
 // 文件夹名含中文，URL 中为 encodeURIComponent 后的形式，express 会自动解码
 // 资料库位置可在运行时切换，因此静态目录通过可变句柄挂载
-let mediaStatic = express.static(MEDIA_ROOT, { index: false, maxAge: '1h' });
+// 不同资料库可能有相同 rel_path，必须走 ETag 校验，不能给长缓存
+let mediaStatic = null;
+function mountMediaStatic() {
+  mediaStatic = express.static(MEDIA_ROOT, { index: false, maxAge: 0 });
+}
+mountMediaStatic();
 app.use('/media', (req, res, next) => mediaStatic(req, res, next));
 
 const storage = multer.diskStorage({
@@ -441,12 +579,93 @@ function kickIndex() {
   runIndex().catch((err) => console.error('[index]', err));
 }
 
+const rescanState = { running: false };
+let uploadsInFlight = 0;
+let switchInProgress = false;
+
+function isBusy() {
+  return indexState.running || inboxState.running || rescanState.running || uploadsInFlight > 0;
+}
+
+function busyError(verb = '切换') {
+  const err = new Error(`正在同步磁盘、一键分类、建立索引或导入素材，请稍后再${verb}`);
+  err.status = 409;
+  return err;
+}
+
+// 切换资料库：db.close → 换库文件 → 换根目录，中间不能有 await
+async function doSwitch(lib) {
+  if (switchInProgress) {
+    const err = new Error('正在切换资料库，请稍候');
+    err.status = 409;
+    throw err;
+  }
+  switchInProgress = true;
+  try {
+    if (isBusy()) throw busyError();
+
+    let available = true;
+    try {
+      await fsp.mkdir(lib.root, { recursive: true });
+    } catch {
+      // 离线盘也允许切换，与启动时行为一致：记不可用，界面给提示
+      available = false;
+    }
+    if (isBusy()) throw busyError();
+
+    const prev = activeLibrary();
+    try {
+      db.close();
+      settings.activeLibraryId = lib.id;
+      lib.lastOpenedAt = fmtLocalDate(new Date());
+      settings.mediaRoot = lib.root;
+      writeSettings(settings);
+      MEDIA_ROOT = lib.root;
+      mountMediaStatic();
+      db.init(libraryDbPath(lib));
+    } catch (err) {
+      if (prev) {
+        settings.activeLibraryId = prev.id;
+        settings.mediaRoot = prev.root;
+        try {
+          writeSettings(settings);
+        } catch {
+          /* ignore */
+        }
+        MEDIA_ROOT = prev.root;
+        try {
+          db.init(libraryDbPath(prev));
+        } catch {
+          /* 回滚也失败时只能保持服务报错 */
+        }
+      }
+      mountMediaStatic();
+      console.error('[library] 切换失败:', err);
+      err.status = err.status || 500;
+      err.message = '无法打开该资料库的索引：' + (err.message || '未知错误');
+      throw err;
+    }
+
+    mediaRootAvailable = available;
+    indexState.startedAt = null;
+    indexState.finishedAt = null;
+    inboxState.summary = null;
+    kickIndex();
+    return { mediaRootAvailable: available };
+  } finally {
+    switchInProgress = false;
+  }
+}
+
 app.get('/api/env', (req, res) => {
+  const lib = activeLibrary();
   res.json({
     mediaRoot: MEDIA_ROOT,
     mediaRootAvailable,
     inboxPath: INBOX_DIR,
     dataDir: DATA_DIR,
+    library: lib ? { id: lib.id, name: lib.name } : null,
+    libraryCount: (settings.libraries || []).length,
     port: actualPort,
     platform: process.platform,
     startedAt: fmtLocalDate(new Date()),
@@ -454,24 +673,186 @@ app.get('/api/env', (req, res) => {
 });
 
 app.get('/api/settings', (req, res) => {
-  res.json({ mediaRoot: MEDIA_ROOT, inboxPath: INBOX_DIR });
+  const lib = activeLibrary();
+  res.json({
+    mediaRoot: MEDIA_ROOT,
+    inboxPath: INBOX_DIR,
+    library: lib ? { id: lib.id, name: lib.name } : null,
+  });
+});
+
+app.get('/api/libraries', (req, res) => {
+  res.json({
+    items: (settings.libraries || []).map(libraryDto),
+    activeId: settings.activeLibraryId,
+  });
+});
+
+function validateLibraryRoot(nextRoot, exceptId) {
+  if (rootsOverlap(nextRoot, INBOX_DIR)) {
+    return isSameOrInside(normPath(nextRoot), normPath(INBOX_DIR))
+      ? '新资料库会包含当前待分类区，请先更改待分类区位置'
+      : '资料库不能设在待分类区内部';
+  }
+  if (rootsOverlap(nextRoot, DATA_DIR)) {
+    return '资料库不能设在数据目录内部';
+  }
+  for (const other of settings.libraries || []) {
+    if (other.id === exceptId) continue;
+    if (rootsOverlap(nextRoot, other.root)) {
+      return `资料库不能与「${other.name}」的位置相同或互相包含`;
+    }
+  }
+  return null;
+}
+
+app.post('/api/libraries', async (req, res) => {
+  const raw = String((req.body && req.body.path) || '').trim().replace(/^["']|["']$/g, '');
+  if (!raw) return res.status(400).json({ error: '请填写资料库路径' });
+  if (!path.isAbsolute(raw)) return res.status(400).json({ error: '请输入完整路径，例如 D:\\MediaLibrary' });
+  if (switchInProgress) return res.status(409).json({ error: '正在切换资料库，请稍候' });
+  if (isBusy()) return res.status(409).json({ error: '正在同步磁盘、分类或建立索引，请稍后再切换' });
+
+  const nextRoot = path.resolve(raw);
+  const invalid = validateLibraryRoot(nextRoot, null);
+  if (invalid) return res.status(400).json({ error: invalid });
+
+  try {
+    await fsp.mkdir(nextRoot, { recursive: true });
+  } catch {
+    return res.status(400).json({ error: '无法创建该目录，请检查路径或权限' });
+  }
+  if (!(await probeWritable(nextRoot))) {
+    return res.status(400).json({ error: '该目录不可写，请换一个位置' });
+  }
+
+  const now = fmtLocalDate(new Date());
+  const id = crypto.randomUUID();
+  const entry = {
+    id,
+    name: uniqueLibraryName(clampName(req.body && req.body.name) || defaultLibraryName(nextRoot)),
+    root: nextRoot,
+    legacy: false,
+    dbPath: path.join(LIB_DIR, id, 'library.db'),
+    createdAt: now,
+    lastOpenedAt: now,
+  };
+
+  settings.libraries.push(entry);
+  try {
+    const result = await doSwitch(entry);
+    res.status(201).json({
+      ok: true,
+      library: libraryDto(entry),
+      activeId: settings.activeLibraryId,
+      mediaRoot: MEDIA_ROOT,
+      mediaRootAvailable: result.mediaRootAvailable,
+      inboxPath: INBOX_DIR,
+    });
+  } catch (err) {
+    settings.libraries = settings.libraries.filter((lib) => lib.id !== entry.id);
+    try {
+      writeSettings(settings);
+    } catch {
+      /* ignore */
+    }
+    console.error('[library] 新建失败:', err);
+    res.status(err.status || 500).json({ error: err.message || '新建资料库失败' });
+  }
+});
+
+app.post('/api/libraries/:id/activate', async (req, res) => {
+  const lib = findLibrary(req.params.id);
+  if (!lib) return res.status(404).json({ error: '资料库不存在' });
+  if (lib.id === settings.activeLibraryId) {
+    return res.json({
+      ok: true,
+      unchanged: true,
+      library: libraryDto(lib),
+      mediaRoot: MEDIA_ROOT,
+      mediaRootAvailable,
+      inboxPath: INBOX_DIR,
+    });
+  }
+  try {
+    const result = await doSwitch(lib);
+    res.json({
+      ok: true,
+      library: libraryDto(lib),
+      mediaRoot: MEDIA_ROOT,
+      mediaRootAvailable: result.mediaRootAvailable,
+      inboxPath: INBOX_DIR,
+    });
+  } catch (err) {
+    res.status(err.status || 500).json({ error: err.message || '切换资料库失败' });
+  }
+});
+
+app.patch('/api/libraries/:id', (req, res) => {
+  const lib = findLibrary(req.params.id);
+  if (!lib) return res.status(404).json({ error: '资料库不存在' });
+
+  const rawName = String((req.body && req.body.name) || '');
+  const name = clampName(rawName);
+  if (!name) return res.status(400).json({ error: '请输入资料库名称' });
+  if (rawName.replace(/\s+/g, ' ').trim().length > 40) {
+    return res.status(400).json({ error: '资料库名称不能超过 40 个字符' });
+  }
+
+  lib.name = uniqueLibraryName(name, lib.id);
+  writeSettings(settings);
+  res.json({ ok: true, library: libraryDto(lib) });
+});
+
+app.delete('/api/libraries/:id', async (req, res) => {
+  const lib = findLibrary(req.params.id);
+  if (!lib) return res.status(404).json({ error: '资料库不存在' });
+  if (lib.id === settings.activeLibraryId) {
+    return res.status(409).json({ error: '当前资料库不能删除，请先切换到其它资料库' });
+  }
+  if (switchInProgress) return res.status(409).json({ error: '正在切换资料库，请稍候' });
+
+  const purge = req.query.purge === '1';
+  let deletedIndex = false;
+  if (purge) {
+    try {
+      if (lib.legacy) {
+        for (const file of [LEGACY_DB, LEGACY_DB + '-wal', LEGACY_DB + '-shm']) {
+          await fsp.rm(file, { force: true });
+        }
+      } else {
+        await fsp.rm(path.join(LIB_DIR, lib.id), { recursive: true, force: true });
+      }
+      deletedIndex = true;
+    } catch (err) {
+      console.warn('[library] 索引文件未能删除:', err.message);
+    }
+  }
+
+  settings.libraries = settings.libraries.filter((item) => item.id !== lib.id);
+  writeSettings(settings);
+  res.json({ ok: true, removedId: lib.id, deletedIndex });
 });
 
 app.post('/api/settings/repo', async (req, res) => {
   try {
+    if (switchInProgress) return res.status(409).json({ error: '正在切换资料库，请稍候' });
+    if (isBusy()) return res.status(409).json({ error: '正在同步磁盘、分类或建立索引，请稍后再切换' });
+
     const raw = String((req.body && req.body.path) || '').trim().replace(/^["']|["']$/g, '');
     if (!raw) return res.status(400).json({ error: '请填写资料库路径' });
     if (!path.isAbsolute(raw)) return res.status(400).json({ error: '请输入完整路径，例如 D:\\MediaLibrary' });
 
     const nextRoot = path.resolve(raw);
     const migrate = req.body.migrate !== false;
+    const lib = activeLibrary();
+    if (!lib) return res.status(500).json({ error: '没有可用的资料库' });
 
-    if (isSameOrInside(nextRoot, INBOX_DIR)) {
-      return res.status(400).json({ error: '新资料库会包含当前待分类区，请先更改待分类区位置' });
-    }
+    const invalid = validateLibraryRoot(nextRoot, lib.id);
+    if (invalid) return res.status(400).json({ error: invalid });
 
-    if (nextRoot === MEDIA_ROOT) {
-      return res.json({ ok: true, mediaRoot: MEDIA_ROOT, migrated: 0, failed: 0 });
+    if (normPath(nextRoot) === normPath(MEDIA_ROOT)) {
+      return res.json({ ok: true, mediaRoot: MEDIA_ROOT, migrated: 0, failed: 0, library: libraryDto(lib) });
     }
 
     await fsp.mkdir(nextRoot, { recursive: true });
@@ -501,13 +882,14 @@ app.post('/api/settings/repo', async (req, res) => {
       }
     }
 
+    lib.root = nextRoot;
     settings.mediaRoot = nextRoot;
     writeSettings(settings);
     MEDIA_ROOT = nextRoot;
     mediaRootAvailable = true;
-    mediaStatic = express.static(MEDIA_ROOT, { index: false, maxAge: '1h' });
+    mountMediaStatic();
 
-    res.json({ ok: true, mediaRoot: MEDIA_ROOT, migrated, failed, failures });
+    res.json({ ok: true, mediaRoot: MEDIA_ROOT, migrated, failed, failures, library: libraryDto(lib) });
   } catch (err) {
     console.error('[settings]', err);
     res.status(500).json({ error: err.message || '切换资料库失败' });
@@ -814,7 +1196,13 @@ app.post('/api/assets/:id/reveal', (req, res) => {
   res.json({ ok: true });
 });
 
-app.post('/api/upload', upload.array('files', 80), async (req, res) => {
+app.post('/api/upload', (req, res, next) => {
+  uploadsInFlight++;
+  res.on('close', () => {
+    uploadsInFlight = Math.max(0, uploadsInFlight - 1);
+  });
+  next();
+}, upload.array('files', 80), async (req, res) => {
   const results = [];
   const files = req.files || [];
 
@@ -834,6 +1222,8 @@ app.post('/api/upload', upload.array('files', 80), async (req, res) => {
 });
 
 app.post('/api/rescan', async (req, res) => {
+  if (rescanState.running) return res.status(409).json({ error: '同步正在进行中' });
+  rescanState.running = true;
   try {
     const files = [];
     await walk(MEDIA_ROOT, files);
@@ -889,6 +1279,8 @@ app.post('/api/rescan', async (req, res) => {
   } catch (err) {
     console.error('[rescan]', err);
     res.status(500).json({ error: err.message });
+  } finally {
+    rescanState.running = false;
   }
 });
 

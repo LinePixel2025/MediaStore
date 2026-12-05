@@ -366,7 +366,7 @@ function tileHTML(asset) {
       <img class="tile-img" loading="lazy" decoding="async" src="/api/thumb/${asset.id}?v=${esc(asset.hash)}" alt="">`;
   } else if (kind === 'video') {
     body = `<div class="tile-fallback">${icon('video')}</div>
-      <img class="tile-img" loading="lazy" decoding="async" data-poster="${asset.id}" src="/api/poster/${asset.id}" alt="">`;
+      <img class="tile-img" loading="lazy" decoding="async" data-poster="${asset.id}" src="/api/poster/${asset.id}?v=${esc(asset.hash)}" alt="">`;
     extra = `<span class="play-badge">${icon('play')}</span>`;
   } else if (kind === 'audio') {
     body = `<div class="tile-fallback">${icon('audio')}</div>`;

@@ -27,6 +27,7 @@ const ICONS = {
   check: '<path d="m5 12 4.5 4.5L19 7"/>',
   imageStack: '<rect x="3" y="5" width="14" height="11" rx="2"/><path d="M7 21h12a2 2 0 0 0 2-2V9"/><circle cx="8" cy="9" r="1.2"/><path d="m17 16-3.2-3.2L6 20"/>',
   sync: '<path d="M20 11a8 8 0 0 0-14.7-4M4 5v4h4"/><path d="M4 13a8 8 0 0 0 14.7 4M20 19v-4h-4"/>',
+  library: '<path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H19v18H6.5A2.5 2.5 0 0 1 4 18.5Z"/><path d="M8 3v18"/>',
   arrowUp: '<path d="M12 19V5"/><path d="m6 11 6-6 6 6"/>',
 };
 
@@ -159,7 +160,7 @@ document.addEventListener('keydown', (e) => {
 
 /* ---------------- 弹出菜单定位 ---------------- */
 
-export function showPopover(menu, anchor) {
+export function showPopover(menu, anchor, align = 'right') {
   if (!menu || !anchor) return;
   document.querySelectorAll('.popover').forEach((m) => {
     if (m !== menu) m.hidden = true;
@@ -168,7 +169,7 @@ export function showPopover(menu, anchor) {
   const rect = anchor.getBoundingClientRect();
   const mw = menu.offsetWidth;
   const mh = menu.offsetHeight;
-  let left = rect.right - mw;
+  let left = align === 'left' ? rect.left : rect.right - mw;
   left = Math.max(8, Math.min(left, window.innerWidth - mw - 8));
   let top = rect.bottom + 6;
   if (top + mh > window.innerHeight - 8) top = Math.max(8, rect.top - mh - 6);

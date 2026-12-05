@@ -47,6 +47,8 @@ export const state = {
   items: [],
   facets: null,
   env: null,
+  libraries: [],
+  activeLibraryId: null,
   inbox: null,
   index: null,
   current: null,

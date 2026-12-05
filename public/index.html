@@ -48,6 +48,11 @@
         </div>
       </div>
       <div class="side-foot">
+        <button class="inbox-row lib-row" id="btnLibraryRow" title="切换资料库">
+          <span class="inbox-ic" id="libraryIcon"></span>
+          <span class="lib-name" id="libraryName">资料库</span>
+          <span class="lib-chev" id="libraryChev"></span>
+        </button>
         <button class="inbox-row" id="btnInboxRow">
           <span class="inbox-ic" id="inboxIcon"></span>
           <span class="inbox-label">待分类区</span>
@@ -149,6 +154,14 @@
   <button class="menu-item" data-action="settings-index">索引状态…</button>
 </div>
 
+<!-- 资料库快速切换 -->
+<div class="popover menu" id="libraryMenu" hidden>
+  <div class="menu-label">切换资料库</div>
+  <div id="libraryMenuList"></div>
+  <div class="menu-sep"></div>
+  <button class="menu-item" data-lib-action="manage"><span>管理资料库…</span></button>
+</div>
+
 <!-- 设置 -->
 <div class="sheet-backdrop" id="settingsBackdrop" hidden>
   <div class="sheet" id="settingsSheet" role="dialog" aria-modal="true" aria-label="设置">
@@ -163,7 +176,21 @@
     </div>
     <div class="sheet-body" id="settingsBody">
       <section class="sheet-panel" data-panel="library">
-        <div class="field-label">资料库位置</div>
+        <div class="field-label">资料库</div>
+        <div class="lib-list" id="libraryList"></div>
+        <div class="sheet-actions">
+          <button class="btn" id="btnLibCreate">新建资料库…</button>
+        </div>
+        <div class="lib-new" id="libNewBox" hidden>
+          <div class="field-label">新资料库文件夹</div>
+          <div class="path-box pending" id="libNewPath"></div>
+          <input class="lib-name-input" id="libNewName" maxlength="40" placeholder="资料库名称" spellcheck="false">
+          <div class="sheet-actions">
+            <button class="btn primary" id="btnLibCreateApply">创建并切换</button>
+            <button class="btn" id="btnLibCreateCancel">取消</button>
+          </div>
+        </div>
+        <div class="field-label">当前资料库位置</div>
         <div class="path-box" id="repoPath"></div>
         <div class="row-hint bad" id="repoWarning" hidden>资料库目录当前不可用，请检查磁盘或更改位置。</div>
         <label class="check-row" id="migrateRow">

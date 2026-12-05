@@ -21,7 +21,14 @@ import {
   open as openViewer,
   handleKey as viewerKey,
 } from './viewer.js';
-import { initSettings, openSettings, syncLibrary, settingsEscape } from './settings.js';
+import {
+  initSettings,
+  openSettings,
+  syncLibrary,
+  settingsEscape,
+  refreshLibraries,
+  activateLibrary,
+} from './settings.js';
 import { initUploader, openPicker } from './uploader.js';
 
 const app = document.getElementById('app');
@@ -32,6 +39,12 @@ const searchInput = document.getElementById('searchInput');
 const moreMenu = document.getElementById('moreMenu');
 const btnMore = document.getElementById('btnMore');
 const mediaBanner = document.getElementById('mediaBanner');
+const btnLibraryRow = document.getElementById('btnLibraryRow');
+const libraryMenu = document.getElementById('libraryMenu');
+const libraryMenuList = document.getElementById('libraryMenuList');
+const libraryName = document.getElementById('libraryName');
+const libraryIcon = document.getElementById('libraryIcon');
+const libraryChev = document.getElementById('libraryChev');
 
 let narrowOpen = false;
 let hiddenPref = localStorage.getItem('mediastore.sidebar') === 'hidden';
@@ -67,6 +80,8 @@ function bindChrome() {
   btnMore.innerHTML = icon('more');
   document.getElementById('inboxIcon').innerHTML = icon('inbox');
   document.getElementById('settingsIcon').innerHTML = icon('gear');
+  libraryIcon.innerHTML = icon('library');
+  libraryChev.innerHTML = icon('chevronDown');
   document.getElementById('inboxIcon').style.display = 'flex';
   document.getElementById('settingsIcon').style.display = 'flex';
 
@@ -90,7 +105,7 @@ function bindChrome() {
 
   sidebar.addEventListener('click', (event) => {
     if (!isNarrow()) return;
-    if (!event.target.closest('.side-item, .inbox-row, .settings-row')) return;
+    if (!event.target.closest('.side-item, .inbox-row, .lib-row, .settings-row')) return;
     narrowOpen = false;
     syncSidebar();
   });
@@ -99,6 +114,34 @@ function bindChrome() {
   document.getElementById('emptyUpload').addEventListener('click', openPicker);
   document.getElementById('btnInboxRow').addEventListener('click', () => openSettings('inbox'));
   document.getElementById('btnSettings').addEventListener('click', () => openSettings('library'));
+
+  btnLibraryRow.addEventListener('click', (event) => {
+    event.stopPropagation();
+    if (isNarrow()) {
+      openSettings('library');
+      return;
+    }
+    if (!libraryMenu.hidden) {
+      hidePopovers();
+      return;
+    }
+    renderLibraryMenu();
+    showPopover(libraryMenu, btnLibraryRow, 'left');
+  });
+
+  libraryMenu.addEventListener('click', (event) => {
+    const item = event.target.closest('[data-lib-id]');
+    if (item) {
+      hidePopovers();
+      activateLibrary(item.dataset.libId);
+      return;
+    }
+    const act = event.target.closest('[data-lib-action]');
+    if (act && act.dataset.libAction === 'manage') {
+      hidePopovers();
+      openSettings('library');
+    }
+  });
 
   searchInput.addEventListener('input', debounce(() => {
     state.q = searchInput.value.trim();
@@ -137,7 +180,7 @@ function bindChrome() {
 
   document.addEventListener('pointerdown', (event) => {
     if (event.target.closest('.popover')) return;
-    if (event.target.closest('#btnMore, #vMore')) return;
+    if (event.target.closest('#btnMore, #vMore, #btnLibraryRow')) return;
     hidePopovers();
   });
 
@@ -171,6 +214,18 @@ function bindChrome() {
   });
 
   window.addEventListener('mediastore:env', loadEnv);
+  window.addEventListener('mediastore:libraries', () => {
+    renderLibraryRow();
+    renderLibraryMenu();
+  });
+  window.addEventListener('mediastore:switched', () => {
+    hidePopovers();
+    indexWasRunning = false;
+    indexKickPolls = 30;
+    pollIndex();
+    inboxWasRunning = false;
+    pollInbox();
+  });
   document.addEventListener('index:kick', () => {
     indexKickPolls = 30;
     pollIndex();
@@ -185,6 +240,28 @@ function updateMenuChecks() {
   }
 }
 
+function renderLibraryMenu() {
+  const libs = state.libraries || [];
+  libraryMenuList.innerHTML = libs.length
+    ? libs
+        .map(
+          (lib) => `<button class="menu-item lib-item${lib.active ? ' selected' : ''}" data-lib-id="${esc(lib.id)}" title="${esc(lib.root)}">
+            <span>${esc(lib.name)}</span><span class="check"></span></button>`
+        )
+        .join('')
+    : '<div class="menu-label">还没有资料库</div>';
+}
+
+function renderLibraryRow() {
+  const libs = state.libraries || [];
+  const active =
+    libs.find((lib) => lib.id === state.activeLibraryId) ||
+    libs.find((lib) => lib.active) ||
+    (state.env && state.env.library);
+  libraryName.textContent = (active && active.name) || '资料库';
+  btnLibraryRow.title = active && active.root ? `资料库：${active.root}` : '切换资料库';
+}
+
 async function loadEnv() {
   try {
     state.env = await api('/api/env');
@@ -192,6 +269,10 @@ async function loadEnv() {
     toast('无法连接本地服务');
     return;
   }
+  if (state.env.library && state.env.library.id) {
+    state.activeLibraryId = state.env.library.id;
+  }
+  renderLibraryRow();
   renderMediaBanner();
 }
 
@@ -202,7 +283,8 @@ function renderMediaBanner() {
     return;
   }
   if (env.mediaRootAvailable === false) {
-    mediaBanner.innerHTML = `${icon('warning')}<span>资料库目录当前不可用：${esc(env.mediaRoot)}。点此更换位置。</span>`;
+    const name = (env.library && env.library.name) || '资料库';
+    mediaBanner.innerHTML = `${icon('warning')}<span>资料库「${esc(name)}」目录当前不可用：${esc(env.mediaRoot)}。点此更换位置。</span>`;
     mediaBanner.hidden = false;
   } else {
     mediaBanner.hidden = true;
@@ -276,6 +358,7 @@ function boot() {
   updateMenuChecks();
 
   loadEnv();
+  refreshLibraries();
   refreshFacets();
   loadAssets(true);
   pollIndex();

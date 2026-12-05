@@ -37,7 +37,7 @@ function writeJson(file, value) {
 }
 
 function hasLibrary(dataDir) {
-  return fs.existsSync(path.join(dataDir, 'library.db'));
+  return fs.existsSync(path.join(dataDir, 'library.db')) || fs.existsSync(path.join(dataDir, 'libraries'));
 }
 
 async function chooseDataDir() {
@@ -70,7 +70,7 @@ async function chooseDataDir() {
     title: 'MediaStore',
     message: '是否沿用现有资料库索引？',
     detail:
-      '选择包含 library.db 的 data 文件夹可以保留收藏与标签。\n选择「全新开始」会使用一个空的索引，稍后可在设置里选择资料库位置。',
+      '选择包含 library.db 或 libraries 文件夹的 data 文件夹可以保留收藏与标签。\n选择「全新开始」会使用一个空的索引，稍后可在设置里选择资料库位置。',
     buttons: ['选择现有数据…', '全新开始'],
     defaultId: 1,
     cancelId: 1,
@@ -79,7 +79,7 @@ async function chooseDataDir() {
 
   if (response === 0) {
     const picked = await dialog.showOpenDialog({
-      title: '选择包含 library.db 的 data 文件夹',
+      title: '选择包含 library.db 或 libraries 文件夹的 data 文件夹',
       properties: ['openDirectory'],
     });
     const dir = picked.canceled ? '' : picked.filePaths[0];
@@ -91,7 +91,7 @@ async function chooseDataDir() {
       await dialog.showMessageBox({
         type: 'warning',
         title: 'MediaStore',
-        message: '该文件夹里没有 library.db',
+        message: '该文件夹里没有 library.db 或 libraries 文件夹',
         detail: '将使用新的空索引。之后可以在设置里选择资料库并同步磁盘。',
         buttons: ['知道了'],
         noLink: true,

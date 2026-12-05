@@ -1,7 +1,9 @@
 import { api } from './api.js';
-import { state } from './store.js';
-import { esc, fmtSize, shortName, toast } from './ui.js';
-import { refreshFacets, loadAssets, renderSidebar } from './grid.js';
+import { state, clearFilters } from './store.js';
+import { esc, fmtSize, shortName, toast, confirmAlert, hidePopovers } from './ui.js';
+import { reloadLibrary, renderSidebar } from './grid.js';
+import { isOpen as isViewerOpen, close as closeViewer } from './viewer.js';
+import { resetPosterCache } from './poster.js';
 
 const refs = {};
 let open = false;
@@ -11,7 +13,9 @@ let browseTarget = null;
 let listOpen = false;
 let liveTimer = null;
 const fb = { path: null, parent: null, drives: [] };
-const pending = { repo: null, inbox: null };
+const pending = { repo: null, inbox: null, newlib: null };
+let switching = false;
+let renaming = null;
 
 export function initSettings() {
   refs.backdrop = document.getElementById('settingsBackdrop');
@@ -19,6 +23,14 @@ export function initSettings() {
   refs.close = document.getElementById('btnSettingsClose');
   refs.tabs = document.getElementById('settingsTabs');
   refs.panels = Array.from(document.querySelectorAll('.sheet-panel'));
+
+  refs.libraryList = document.getElementById('libraryList');
+  refs.btnLibCreate = document.getElementById('btnLibCreate');
+  refs.libNewBox = document.getElementById('libNewBox');
+  refs.libNewPath = document.getElementById('libNewPath');
+  refs.libNewName = document.getElementById('libNewName');
+  refs.btnLibCreateApply = document.getElementById('btnLibCreateApply');
+  refs.btnLibCreateCancel = document.getElementById('btnLibCreateCancel');
 
   refs.repoPath = document.getElementById('repoPath');
   refs.repoWarning = document.getElementById('repoWarning');
@@ -71,6 +83,11 @@ export function initSettings() {
     if (button) setTab(button.dataset.tab);
   });
 
+  refs.btnLibCreate.addEventListener('click', () => startBrowse('newlib', ''));
+  refs.btnLibCreateApply.addEventListener('click', createLibrary);
+  refs.btnLibCreateCancel.addEventListener('click', cancelNewLibrary);
+  refs.libraryList.addEventListener('click', onLibraryListClick);
+
   refs.btnRepoBrowse.addEventListener('click', () => startBrowse('repo', state.env && state.env.mediaRoot));
   refs.btnInboxBrowse.addEventListener('click', () => startBrowse('inbox', (state.inbox && state.inbox.path) || (state.env && state.env.inboxPath)));
   refs.btnRepoApply.addEventListener('click', () => applyLocation('repo'));
@@ -103,6 +120,7 @@ export function openSettings(initial = 'library') {
   hideError();
   pending.repo = null;
   pending.inbox = null;
+  pending.newlib = null;
   refs.backdrop.hidden = false;
   open = true;
   setTab(initial || 'library');
@@ -118,6 +136,7 @@ export function openSettings(initial = 'library') {
 export function closeSettings() {
   if (!open) return;
   open = false;
+  pending.newlib = null;
   endBrowse();
   refs.backdrop.hidden = true;
   clearInterval(liveTimer);
@@ -155,11 +174,11 @@ async function refreshFresh() {
   renderAll();
   try {
     state.env = await api('/api/env');
-    renderLibrary();
     renderIndex();
   } catch {
     /* 服务未响应时保留旧值 */
   }
+  await refreshLibraries();
   try {
     state.inbox = await api('/api/inbox');
     renderInbox();
@@ -176,6 +195,32 @@ async function refreshFresh() {
 }
 
 function renderLibrary() {
+  if (!refs.libraryList) return;
+  refs.libraryList.innerHTML = (state.libraries || [])
+    .map((lib) => {
+      const active = !!lib.active;
+      return `<div class="lib-card${active ? ' active' : ''}" data-lib-id="${esc(lib.id)}">
+        <div class="lib-card-main">
+          <div class="lib-card-name" data-lib-name="${esc(lib.id)}">${esc(lib.name)}${active ? '<span class="lib-badge">当前</span>' : ''}</div>
+          <div class="lib-card-path" title="${esc(lib.root)}">${esc(lib.root)}</div>
+          <div class="lib-card-meta">最近使用 ${esc(lib.lastOpenedAt || '—')}${lib.legacy ? ' · 旧版索引' : ''}</div>
+        </div>
+        <div class="lib-card-actions">
+          ${active ? '' : '<button class="btn btn-sm" data-lib-act="activate">切换</button>'}
+          <button class="btn btn-sm" data-lib-act="rename">重命名</button>
+          ${active ? '' : '<button class="btn btn-sm danger" data-lib-act="delete">删除</button>'}
+        </div>
+      </div>`;
+    })
+    .join('') || '<div class="hint">还没有资料库</div>';
+
+  const newPath = pending.newlib;
+  refs.libNewBox.hidden = !newPath;
+  if (newPath) {
+    refs.libNewPath.textContent = newPath;
+    if (!refs.libNewName.value) refs.libNewName.value = libNameFromPath(newPath);
+  }
+
   const env = state.env;
   refs.repoPath.textContent = (env && env.mediaRoot) || '—';
   refs.repoWarning.hidden = !(env && env.mediaRootAvailable === false);
@@ -193,6 +238,196 @@ function renderLibrary() {
   refs.libraryStats.textContent = state.facets
     ? `资料库共 ${total} 项 · ${fmtSize(state.facets.totalSize)}`
     : '';
+}
+
+export async function refreshLibraries() {
+  try {
+    const data = await api('/api/libraries');
+    state.libraries = Array.isArray(data.items) ? data.items : [];
+    state.activeLibraryId = data.activeId || null;
+  } catch {
+    /* 保留旧列表 */
+  }
+  renderLibrary();
+  window.dispatchEvent(new CustomEvent('mediastore:libraries'));
+}
+
+export async function afterLibraryChanged() {
+  if (isViewerOpen()) closeViewer();
+  clearFilters();
+  const search = document.getElementById('searchInput');
+  if (search) search.value = '';
+  resetPosterCache();
+  hidePopovers();
+
+  try {
+    state.env = await api('/api/env');
+  } catch {
+    /* ignore */
+  }
+  await refreshLibraries();
+  await reloadLibrary();
+  try {
+    state.index = await api('/api/index/status');
+  } catch {
+    /* ignore */
+  }
+  if (open) {
+    try {
+      state.inbox = await api('/api/inbox');
+    } catch {
+      /* ignore */
+    }
+    renderAll();
+  }
+  window.dispatchEvent(new CustomEvent('mediastore:switched'));
+  window.dispatchEvent(new CustomEvent('mediastore:env'));
+}
+
+export async function activateLibrary(id) {
+  if (switching || !id || id === state.activeLibraryId) return;
+  switching = true;
+  try {
+    const data = await api(`/api/libraries/${encodeURIComponent(id)}/activate`, { method: 'POST' });
+    await afterLibraryChanged();
+    toast(`已切换到「${(data.library && data.library.name) || '资料库'}」`);
+  } catch (err) {
+    toast(err.message);
+  } finally {
+    switching = false;
+  }
+}
+
+function libNameFromPath(value) {
+  const parts = String(value || '').split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] || '资料库';
+}
+
+function onLibraryListClick(event) {
+  const card = event.target.closest('[data-lib-id]');
+  if (!card) return;
+  const id = card.dataset.libId;
+  const lib = (state.libraries || []).find((item) => item.id === id);
+  if (!lib) return;
+
+  const act = event.target.closest('[data-lib-act]');
+  if (act) {
+    if (act.dataset.libAct === 'activate') activateLibrary(id);
+    else if (act.dataset.libAct === 'rename') startRename(lib, card);
+    else if (act.dataset.libAct === 'delete') removeLibrary(lib);
+    return;
+  }
+  if (event.target.closest('input')) return;
+  if (!lib.active) activateLibrary(id);
+}
+
+function startRename(lib, card) {
+  if (renaming) return;
+  const holder = card.querySelector('[data-lib-name]');
+  if (!holder) return;
+
+  renaming = lib.id;
+  const input = document.createElement('input');
+  input.className = 'lib-rename';
+  input.maxLength = 40;
+  input.value = lib.name;
+  holder.replaceWith(input);
+  input.focus();
+  input.select();
+
+  let done = false;
+  const finish = async (commit) => {
+    if (done) return;
+    done = true;
+    renaming = null;
+    const name = input.value.trim();
+    if (!commit || !name || name === lib.name) {
+      await refreshLibraries();
+      return;
+    }
+    try {
+      const data = await api(`/api/libraries/${encodeURIComponent(lib.id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name }),
+      });
+      await refreshLibraries();
+      if (data.library && data.library.name !== name) toast(`名称已改为「${data.library.name}」`);
+    } catch (err) {
+      toast(err.message);
+      await refreshLibraries();
+    }
+  };
+
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      input.blur();
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      input.value = lib.name;
+      input.blur();
+    }
+  });
+  input.addEventListener('blur', () => finish(true));
+}
+
+async function removeLibrary(lib) {
+  if (switching || renaming) return;
+  const ok = await confirmAlert({
+    title: '删除资料库？',
+    text: `将删除「${lib.name}」的索引（收藏、标签、缩略图状态），素材文件不会被删除。`,
+    okText: '删除',
+    danger: true,
+  });
+  if (!ok) return;
+
+  switching = true;
+  try {
+    const data = await api(`/api/libraries/${encodeURIComponent(lib.id)}?purge=1`, { method: 'DELETE' });
+    await refreshLibraries();
+    toast(data.deletedIndex ? '资料库已删除' : '资料库已删除，但索引文件未能删除');
+  } catch (err) {
+    toast(err.message);
+  } finally {
+    switching = false;
+  }
+}
+
+async function createLibrary() {
+  const path = pending.newlib;
+  if (!path) return;
+  const name = refs.libNewName.value.trim();
+  hideError();
+  const button = refs.btnLibCreateApply;
+  const label = button.textContent;
+  button.disabled = true;
+  button.textContent = '正在创建…';
+  try {
+    const data = await api('/api/libraries', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path, name }),
+    });
+    pending.newlib = null;
+    refs.libNewName.value = '';
+    await afterLibraryChanged();
+    const finalName = (data.library && data.library.name) || name;
+    toast(`已创建并切换到「${finalName}」`);
+    await syncLibrary();
+  } catch (err) {
+    showError(err.message);
+  } finally {
+    button.disabled = false;
+    button.textContent = label;
+  }
+}
+
+function cancelNewLibrary() {
+  pending.newlib = null;
+  refs.libNewName.value = '';
+  hideError();
+  renderLibrary();
 }
 
 function renderInbox() {
@@ -308,7 +543,12 @@ function startBrowse(target, current) {
   refs.folderBrowser.hidden = false;
   hideError();
   const title = refs.sheet.querySelector('.sheet-title');
-  if (title) title.textContent = target === 'repo' ? '选择资料库文件夹' : '选择待分类区文件夹';
+  const titles = {
+    repo: '选择资料库文件夹',
+    inbox: '选择待分类区文件夹',
+    newlib: '选择新资料库文件夹',
+  };
+  if (title) title.textContent = titles[target] || '选择文件夹';
   loadFs(isAbsPath(current) ? current : '');
 }
 
@@ -370,8 +610,18 @@ function renderFs(data) {
 
 function chooseFolder() {
   if (!fb.path || !browseTarget) return;
-  pending[browseTarget] = fb.path;
+  const target = browseTarget;
+  pending[target] = fb.path;
   endBrowse();
+
+  if (target === 'newlib') {
+    refs.libNewName.value = libNameFromPath(fb.path);
+    hideError();
+    renderLibrary();
+    refs.libNewName.focus();
+    refs.libNewName.select();
+    return;
+  }
   renderAll();
 }
 
@@ -415,8 +665,8 @@ async function applyLocation(target) {
       if (data.failed) toast(`已切换资料库，但有 ${data.failed} 个文件迁移失败`);
       else if (data.migrated) toast(`已切换资料库，迁移 ${data.migrated} 个素材`);
       else toast('资料库位置已更新');
-      await refreshFacets();
-      await loadAssets(true);
+      await refreshLibraries();
+      await reloadLibrary();
       window.dispatchEvent(new CustomEvent('mediastore:env'));
     } else {
       const data = await api('/api/settings/inbox', {
@@ -444,8 +694,7 @@ export async function syncLibrary() {
   try {
     const data = await api('/api/rescan', { method: 'POST' });
     toast(`同步完成：新增 ${data.added}，移除 ${data.removed}，扫描 ${data.scanned} 个文件`);
-    await refreshFacets();
-    await loadAssets(true);
+    await reloadLibrary();
   } catch (err) {
     toast('同步失败：' + err.message);
   }

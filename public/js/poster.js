@@ -10,6 +10,11 @@ export function posterURL(asset) {
   return `/api/poster/${asset.id}?v=${asset.hash}`;
 }
 
+export function resetPosterCache() {
+  tried.clear();
+  queue.length = 0;
+}
+
 export function requestPoster(id) {
   const asset = state.items.find((i) => i.id === id);
   if (!asset || asset.kind !== 'video' || tried.has(id)) return;
